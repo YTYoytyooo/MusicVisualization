@@ -13,6 +13,7 @@
     confirmPromise: null, confirmEpoch: 0, requestSeq: 0, txCounter: 0, localFrame: null,
     debounceTimer: null, confirmedPreview: null, visualPlan: null, visualPreview: null,
     planSignature: null, planJob: null, planRequest: false, planSeq: 0,
+    draftSession:0, releaseDraft:null,
     candidatePlans: new Map(), pageId: crypto.randomUUID(), temporaryConsumers: new Set(),consumerSeq:0,
     smoothing: {enabled:false,window_seconds:.5}, savedSmoothing: {enabled:false,window_seconds:.5},
     viewport: {start:0,end:null}, axisLocked:false, axisCache:{},
@@ -237,12 +238,16 @@
           await api("/api/projects/" + urlId(tx.project) + "/preview",
             {base_revision:tx.revision, edits:tx.edits, smoothing:tx.smoothing});
           if (!transactionContext(tx) || epoch !== state.confirmEpoch) return;
+          // A local computation can fail even after the server accepted the
+          // payload. Never push history or replace the baseline on failure.
+          const acceptedEdits=clone(tx.edits);
+          const acceptedPreview=localEmotion(acceptedEdits);
           const oldEmotion = emotionSignature(state.edits);
           if (JSON.stringify(state.edits) !== JSON.stringify(tx.edits)) {
             pushHistory(state.undoStack, state.edits); state.redoStack = [];
           }
-          state.edits = clone(tx.edits);
-          state.confirmedPreview = localEmotion(state.edits);
+          state.edits = acceptedEdits;
+          state.confirmedPreview = acceptedPreview;
           if (!state.editingId) state.editingId = tx.editId;
           persistDraft(); renderEdits();
           if (plan) adoptVisualPlan(plan, state.edits);
@@ -428,68 +433,135 @@
       drawVisual();
     }
   }
+  function ownDraftKey() {
+    // A project can be revisited after "keep local" within the same page.
+    // Give the new editing session a fresh slot until recovery is explicit.
+    return draftKey(projectId(),revisionId())+":tab:"+state.pageId+"-"+state.draftSession;
+  }
+  function releaseDraftLock(){
+    state.releaseDraft?.();
+    state.releaseDraft=null;
+  }
+  function draftStorageWarning(text=""){
+    const warning=$("draft-storage-warning");
+    warning.textContent=text;
+    warning.hidden=!text;
+    if(text)notice(text,true);
+  }
   function persistDraft() {
     if (!state.data) return true;
-    const key = draftKey(projectId(), revisionId());
+    const key=ownDraftKey(),changed=dirty();
     let result;
     try {
-      result=StudioWorkbenchState.writeDraft(localStorage,key,dirty()?{
+      if(changed&&!state.releaseDraft)
+        state.releaseDraft=StudioWorkbenchState.holdDraft(window.navigator?.locks,key);
+      result=StudioWorkbenchState.writeDraft(localStorage,key,changed?{
         project_id: projectId(), base_revision: revisionId(), edits: state.edits,
         source_system:state.sourceSystem,analysis_id:state.data.project.analysis_id||null,
         smoothing:state.smoothing,motion:state.motion,saved_at: new Date().toISOString()
       }:null);
     } catch(error) {result={ok:false,error:error.message};}
     if(!result.ok){
-      notice("浏览器无法保存本地草稿（存储已满或受限制）。请及时保存为正式修订，关闭页面可能丢失草稿。", true);
+      draftStorageWarning("浏览器无法保存本地草稿（存储已满或受限制）。请先保存为正式修订，关闭页面可能丢失修改。");
+    } else {
+      draftStorageWarning();
+      if(!changed)releaseDraftLock();
     }
+    if(changed)$("draft-recovery").hidden=true;
+    else offerSavedDraft();
     return result.ok;
   }
-  function offerSavedDraft() {
-    if (state.loading || !state.data) return;
-    const id = projectId(), revision = revisionId(), key = draftKey(id, revision), serial = state.loadSerial;
-    const currentContext = () => !state.loading && !state.busy && !pending() && state.data &&
-      state.loadSerial === serial && projectId() === id && revisionId() === revision;
-    let stored, draft, invalid = false;
-    try {
-      stored = localStorage.getItem(key);
-      if (!stored) return;
-      draft = JSON.parse(stored);
-      if (!draft || draft.project_id !== id || draft.base_revision !== revision || draft.source_system!==state.sourceSystem ||
-          draft.analysis_id!==(state.data.project.analysis_id||null) || !Array.isArray(draft.edits))
-        throw new Error("Invalid draft");
-      if (JSON.stringify(draft.edits) === state.saved &&
-          JSON.stringify(draft.smoothing||{enabled:false,window_seconds:.5})===JSON.stringify(state.savedSmoothing)&&
-          JSON.stringify(draft.motion||defaultMotion())===JSON.stringify(state.savedMotion)) {
-        localStorage.removeItem(key); return;
-      }
-    } catch { invalid = true; }
-    const unchangedStoredDraft = () => {
-      if (localStorage.getItem(key) === stored) return true;
-      notice("本地草稿已在其他页面更新或移除，旧操作未执行。");
-      offerSavedDraft();
+  function draftDescription(copy,index){
+    const date=copy.time?new Date(copy.time).toLocaleString("zh-CN",{hour12:false}):"时间未知";
+    const prefix=(index+1)+" · ";
+    if(copy.invalid)return prefix+"无法读取 · "+date;
+    const {edits,motion,smoothing}=copy.draft,last=edits.at(-1);
+    const field=last&&Object.hasOwn(fieldLabels,last.field)?fieldLabels[last.field]:"";
+    const time=last?.time_us??last?.start_us;
+    const position=Number.isFinite(time)?" @ "+(time/1e6)+" 秒":"";
+    const detail=field&&Number.isFinite(last.value)?field+" "+last.value+position+" · ":"";
+    return prefix+detail+edits.length+" 项修改"+
+      (Array.isArray(motion?.overrides)&&motion.overrides.length?" · "+motion.overrides.length+" 段运动":"")+
+      (smoothing?.enabled?" · 平滑":"")+" · "+date;
+  }
+  function offerSavedDraft(preferredKey) {
+    const el=$("draft-recovery");
+    el.hidden=true;
+    el.replaceChildren();
+    if (state.loading || !state.data || dirty()) return;
+    const id=projectId(),revision=revisionId(),base=draftKey(id,revision),serial=state.loadSerial;
+    const sameProject=()=>!state.loading && state.data && state.loadSerial===serial &&
+      draftKey(projectId(),revisionId())===base;
+    const currentContext=()=>sameProject() && !state.busy && !pending() && !dirty();
+    let copies;
+    try{
+      copies=StudioWorkbenchState.draftCopies(localStorage,base).filter(copy=>{
+        const d=copy.draft;
+        copy.invalid=!d || d.project_id!==id || d.base_revision!==revision || d.source_system!==state.sourceSystem ||
+          d.analysis_id!==(state.data.project.analysis_id||null) || !Array.isArray(d.edits);
+        const duplicate=!copy.invalid && JSON.stringify(d.edits)===state.saved &&
+          JSON.stringify(d.smoothing||{enabled:false,window_seconds:.5})===JSON.stringify(state.savedSmoothing) &&
+          JSON.stringify(d.motion||defaultMotion())===JSON.stringify(state.savedMotion);
+        if(duplicate && copy.key===base && localStorage.getItem(base)===copy.value)localStorage.removeItem(base);
+        return !duplicate;
+      });
+    }catch{
+      draftStorageWarning("无法读取浏览器本地草稿。请允许本地存储，或直接保存为正式修订。");
+      return;
+    }
+    if(!copies.length)return;
+    const copy=copies.find(item=>item.key===preferredKey)||copies[0];
+    const {key,value,draft,invalid}=copy;
+    const picker=node("select");
+    picker.id="draft-choice";
+    picker.setAttribute("aria-label","选择要恢复的本地草稿");
+    copies.forEach((item,index)=>{
+      const option=node("option",draftDescription(item,index));
+      option.value=item.key;
+      picker.append(option);
+    });
+    picker.value=key;
+    picker.onchange=()=>{if(currentContext()){offerSavedDraft(picker.value);$("draft-choice")?.focus();}};
+    el.append(node("strong",copies.length+" 份本地草稿"),picker);
+    const unchanged=()=>{
+      if(!currentContext())return false;
+      if(localStorage.getItem(key)===value)return true;
+      notice("草稿已在另一页面更新或移除。请重新选择。");
+      offerSavedDraft(key);
       return false;
     };
-    const el = $("notice");
-    el.replaceChildren(node("span", invalid
-      ? "此修订的本地草稿无法读取。后台数据未被修改；可以丢弃损坏草稿后继续。"
-      : "发现此项目 / 修订的未保存本地草稿。恢复前将由服务器校验，不会覆盖原始预测。"));
-    el.className = invalid ? "error" : ""; el.hidden = false;
     if (!invalid) {
-      const restore = node("button", "恢复草稿");
-      restore.onclick = run(async () => {
-        if (!currentContext() || !unchangedStoredDraft()) return;
-        await applyDraft(draft.edits,"edit",draft.smoothing||{enabled:false,window_seconds:.5},draft.motion||defaultMotion(),{key,value:stored});
-        notice("已恢复并校验本地草稿。请保存为新修订后生成视频。");
+      const restore=node("button","恢复草稿","primary");
+      restore.onclick=run(async()=>{
+        if(!unchanged())return;
+        const persisted=await applyDraft(draft.edits,"edit",draft.smoothing||{enabled:false,window_seconds:.5},draft.motion||defaultMotion(),copy);
+        if(!sameProject()||!persisted)return;
+        // Consume a closed session's snapshot only after a durable local
+        // write. Other live tabs keep their own, independently editable copy.
+        if(key!==ownDraftKey()){
+          try{await StudioWorkbenchState.removeDraftCopy(localStorage,window.navigator?.locks,copy,sameProject);}
+          catch{ /* The original snapshot remains recoverable. */ }
+        }
+        if(sameProject())notice("已恢复并校验本地草稿。请保存为新修订后生成视频。");
       });
       el.append(restore);
     }
-    const discard = node("button", invalid ? "丢弃损坏草稿" : "丢弃本地草稿");
-    discard.onclick = run(() => {
-      if (!currentContext() || !unchangedStoredDraft()) return;
-      try { localStorage.removeItem(key); notice("已丢弃此浏览器中的草稿，后台修订未改动。"); }
-      catch { notice("浏览器不允许清除存储。可以继续编辑并保存正式修订。", true); }
+    const discard=node("button",invalid?"丢弃损坏草稿":"丢弃本地草稿","quiet danger");
+    discard.onclick=run(async()=>{
+      if(!unchanged())return;
+      if(!await confirmAction("丢弃选中的本地草稿？",draftDescription(copy,copies.indexOf(copy))+
+        "。此操作无法撤销，其他草稿和正式修订均保留。","丢弃这份草稿")||!unchanged())return;
+      const result=await StudioWorkbenchState.removeDraftCopy(localStorage,window.navigator?.locks,copy,currentContext,true);
+      if(!sameProject())return;
+      if(result==="active")notice("另一页面正在编辑这份草稿。请在该页面保存或撤销修改。",true);
+      else if(result==="changed")notice("草稿状态已更改。请重新选择。");
+      else notice("已丢弃选中的本地草稿，其他草稿和正式修订均保留。");
+      offerSavedDraft(key);
     });
-    el.append(discard);
+    el.append(discard,node("small",invalid?"这份草稿已损坏或与当前修订不符。可选择其他草稿。":
+      "只显示当前修订的草稿。恢复前会先校验，其他页面的修改单独保留。",invalid?"invalid":""));
+    el.disabled=state.busy||pending();
+    el.hidden=false;
   }
 
   function node(tag, text, className) {
@@ -791,6 +863,7 @@
     $("draft-state").textContent = state.loading ? "正在载入项目…" : pending() ? "临时预览 · 尚待确认" :
       changed ? "草稿已修改 · 尚未保存" : state.data ? "已保存 · " + revisionId() : "尚未选择项目";
     $("draft-state").classList.toggle("dirty", changed);
+    $("draft-recovery").disabled=blocked||changed||pending();
     $("save-revision").disabled = (!changed && !historical && !pending()) || blocked || Boolean(state.tx?.error||state.motionTx?.error);
     $("save-revision").textContent = pending() ? "确认当前调整并保存" : historical ? "以此草稿恢复为新版本" : "保存为新修订";
     $("render-form").querySelector("button").disabled = changed || pending() || blocked;
@@ -920,7 +993,7 @@
     if(!dirty()&&revisionId()===state.data.project.current_revision)return;
     state.busy=true;updateDraft();
     try{
-      const key=draftKey(projectId(),revisionId()),id=projectId();
+      const key=ownDraftKey(),id=projectId();
       const result=await api(projectRoute()+"/revisions",{base_revision:state.data.project.current_revision,edits:clone(state.edits)});
       try{localStorage.removeItem(key);}catch{}
       await loadProject(id,result.id||result.revision?.id);
@@ -1000,6 +1073,8 @@
     state.visualPlan = null; state.visualPreview = null; state.planSignature = null;
     state.visualRequested = false;
     // Remove old restore/discard actions immediately, before any awaited request.
+    $("draft-recovery").hidden=true;
+    $("draft-recovery").replaceChildren();
     $("notice").replaceChildren();
     $("notice").hidden = true;
     $("audio").pause();
@@ -1008,6 +1083,9 @@
     try {
       const data = await api("/api/projects/" + urlId(id) + (revision ? "?revision=" + urlId(revision) : ""));
       if (serial !== state.loadSerial) return;
+      releaseDraftLock();
+      state.draftSession++;
+      draftStorageWarning();
       state.data = data;
       state.sourceSystem=data.revision.source_system||data.project.source_system||data.systems?.[0]?.id||"B01";
       state.displayReference=null;state.displayWindow=0;
@@ -1375,10 +1453,11 @@
         JSON.stringify(previousSmoothing)!==JSON.stringify(state.smoothing)) invalidateVisualPlan();
       accepted=true;
       if (state.editingId && !state.edits.some(e => e.id === state.editingId)) cancelEditing();
-      persistDraft();
+      const persisted=persistDraft();
       renderEdits();
       renderMotionEdits();fillMotionForm();
       drawTimeline();
+      return persisted;
     } finally {
       if(!accepted){state.smoothing=previousSmoothing;state.motion=previousMotion;}
       $("smoothing-enabled").checked=state.smoothing.enabled;
@@ -2256,7 +2335,16 @@
       else seek($("video").currentTime+videoOffset(),"video");
     }
   });
-  window.addEventListener("pagehide",()=>{for(const id of [...state.temporaryConsumers])releaseConsumer(id);});
+  window.addEventListener("pagehide",event=>{
+    if(!event.persisted)releaseDraftLock();
+    for(const id of [...state.temporaryConsumers])releaseConsumer(id);
+  });
+  window.addEventListener("storage",event=>{
+    if(!state.data||state.loading||dirty())return;
+    const base=draftKey(projectId(),revisionId());
+    if(event.key===null||event.key===base||event.key.startsWith(base+":tab:"))
+      offerSavedDraft($("draft-choice")?.value);
+  });
   window.addEventListener("beforeunload", event => {
     if (dirty() || pending()) { event.preventDefault(); event.returnValue = ""; }
   });

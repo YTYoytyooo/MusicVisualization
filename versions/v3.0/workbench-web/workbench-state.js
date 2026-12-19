@@ -12,6 +12,43 @@
       return {ok:true};
     }catch(error){return {ok:false,error:error?.message||String(error)};}
   }
+  // Each editing session owns a different key, including two views of the
+  // same revision. Keep the old, unsuffixed key readable during migration.
+  function draftCopies(storage,base){
+    const keys=new Set([base]);
+    for(let i=0;i<storage.length;i++){
+      const key=storage.key(i);
+      if(key?.startsWith(base+":tab:"))keys.add(key);
+    }
+    const copies=[];
+    for(const key of keys){
+      const value=storage.getItem(key);
+      if(value===null)continue;
+      let draft;
+      try{draft=JSON.parse(value);}catch{draft=null;}
+      const time=typeof draft?.saved_at==="string"?Date.parse(draft.saved_at):NaN;
+      copies.push({key,value,draft,time:Number.isFinite(time)?time:0});
+    }
+    return copies.sort((a,b)=>b.time-a.time||a.key.localeCompare(b.key));
+  }
+  // Hold a lock only for the life of an open editor. A recovery in another
+  // tab may copy that editor's work, but must not consume its safety copy.
+  function holdDraft(locks,key){
+    if(!locks)return null;
+    let release;
+    const held=new Promise(resolve=>{release=resolve;});
+    locks.request(key,()=>held).catch(()=>{});
+    return release;
+  }
+  async function removeDraftCopy(storage,locks,copy,stillCurrent,explicit=false){
+    const remove=()=>{
+      if(!stillCurrent()||storage.getItem(copy.key)!==copy.value)return "changed";
+      storage.removeItem(copy.key);
+      return "removed";
+    };
+    if(!locks)return explicit?remove():"retained";
+    return locks.request(copy.key,{ifAvailable:true},lock=>lock?remove():"active");
+  }
   function preserveSelection(values,previous){
     return values.includes(previous)?previous:(values[0]||'');
   }
@@ -71,5 +108,5 @@
       throw new Error('无法保存本地草稿，已阻止切换。请保存为正式修订，或修复浏览器存储后重试。');
     return true;
   }
-  return {writeDraft,preserveSelection,shouldAutoSelectProject,createProjectRequestQueue,createMediaSeeks,outputDownloads,prepareSwitch};
+  return {writeDraft,draftCopies,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createProjectRequestQueue,createMediaSeeks,outputDownloads,prepareSwitch};
 });

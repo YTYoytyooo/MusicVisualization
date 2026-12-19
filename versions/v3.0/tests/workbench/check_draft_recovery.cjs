@@ -14,37 +14,55 @@ const saved=[{id:"point",layer:"emotion",field:"valence",operation:"point_target
   transition_in_us:1e6,transition_out_us:1e6,interpolation:"smootherstep",enabled:true}];
 const smoothing={enabled:false,window_seconds:.5},motion={engine:"flow-v1",sensitivity:1,min_hold_seconds:6,transition_seconds:2,
   overrides:[{id:"manual-orbit",enabled:true,mode:"orbit",start_us:1e6,end_us:3e6,params:{speed:.2,rotation:-1}}]};
-function harness(){
-  const elements={},values=new Map(),notices=[],requests=[],events={};
+function harness(values=new Map(),pageId="a",locks=null){
+  const elements={},notices=[],requests=[],events={};
   const node=(tag,text)=>({tag,textContent:text,hidden:false,children:[],append(...children){this.children.push(...children);},
     replaceChildren(...children){this.children=children;},setAttribute(){}});
   const get=id=>(elements[id]??=node("div",""));
-  const state={data:{project:{id:"p",analysis_id:"a",current_revision:"r"},revision:{id:"r"}},sourceSystem:"b01",
+  const state={pageId,draftSession:1,data:{project:{id:"p",analysis_id:"a",current_revision:"r"},revision:{id:"r"}},sourceSystem:"b01",
     edits:plain(saved),saved:JSON.stringify(saved),smoothing:plain(smoothing),savedSmoothing:plain(smoothing),
     motion:plain(motion),savedMotion:plain(motion),busy:false,loading:false,loadSerial:1,
     undoStack:[],redoStack:[],editingId:null,localFrame:null,tx:null,confirmQueue:[],finalizing:null,motionTx:null,motionFinal:null,motionFrame:null,
     preview:{edits:plain(saved)},confirmedPreview:{edits:plain(saved)}};
-  const storage={getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
+  const storage={get length(){return values.size;},key:i=>[...values.keys()][i],
+    getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
   const c={state,StudioWorkbenchState:S,localStorage:storage,$:get,node,clone:plain,Date,JSON,HISTORY_LIMIT:50,
     crypto:{randomUUID:()=>"recovery-test"},defaultMotion:()=>({engine:"legacy",sensitivity:1,min_hold_seconds:6,transition_seconds:2,overrides:[]}),
     notice:(text,error=false)=>{notices.push({text,error});get("notice").replaceChildren(node("span",text));},
     candidatePlanFor:async()=>null,api:async(route,body)=>{requests.push({route,body:plain(body),motion:plain(state.motion),smoothing:plain(state.smoothing)});return {};},
     localEmotion:edits=>({edits:plain(edits)}),emotionSignature:edits=>JSON.stringify(edits),scheduleMotionPlan:()=>{},adoptMotionPlan:()=>{},
     adoptVisualPlan:()=>{},invalidateVisualPlan:()=>{},updateDraft:()=>{},renderEdits:()=>{},renderMotionEdits:()=>{},fillMotionForm:()=>{},drawTimeline:()=>{},
-    cancelEditing:()=>{state.editingId=null;},window:{addEventListener:(name,handler)=>{events[name]=handler;}}};
+    cancelEditing:()=>{state.editingId=null;},finishPending:async()=>{},loadProject:async()=>{},
+    confirmAction:async()=>true,releaseTemporary:()=>{},clearTimeout,fieldLabels:{valence:"效价"},
+    window:{navigator:{locks},addEventListener:(name,handler)=>{events[name]=handler;}}};
   vm.createContext(c);
   vm.runInContext(["dirty","projectId","revisionId","urlId","projectRoute","draftKey","pending"].map(declaration).join("\n")+"\n"+
-    ["transactionContext","pushHistory","run","persistDraft","offerSavedDraft","applyDraft"].map(fn).join("\n")+
+    ["transactionContext","pushHistory","run","ownDraftKey","releaseDraftLock","draftStorageWarning",
+      "persistDraft","draftDescription","offerSavedDraft","applyDraft","startConfirmationWorker","saveCurrentRevision"].map(fn).join("\n")+
     "\nthis.getDraftKey=()=>draftKey(projectId(),revisionId());",c);
   const unload=source.match(/  window\.addEventListener\("beforeunload", event => \{[\s\S]*?\n  \}\);/);assert.ok(unload);vm.runInContext(unload[0],c);
   const payload=()=>({project_id:"p",base_revision:"r",source_system:"b01",analysis_id:"a",edits:[{...plain(saved[0]),value:.47}],
     smoothing:{enabled:true,window_seconds:1},motion:{...plain(motion),sensitivity:1.25}});
   const key=c.getDraftKey();
   const offer=(draft=payload())=>{values.set(key,typeof draft==="string"?draft:JSON.stringify(draft));c.offerSavedDraft();};
-  const button=text=>get("notice").children.find(x=>x.tag==="button"&&x.textContent===text);
+  const button=text=>get("draft-recovery").children.find(x=>x.tag==="button"&&x.textContent===text);
   return {c,state,values,key,storage,notices,requests,events,payload,offer,button,get};
 }
 async function test(name,run){try{await run();checks.push({name,passed:true});}catch(error){checks.push({name,passed:false,error:error.stack});}}
+function editorLocks(){
+  const owners=new Set();
+  return {async request(key,options,fn){
+    if(typeof options==="function")fn=options;
+    if(owners.has(key)){assert.equal(options.ifAvailable,true);return fn(null);}
+    owners.add(key);
+    try{return await fn({name:key});}finally{owners.delete(key);}
+  }};
+}
+function edit(h,value){
+  h.state.edits=[{...saved[0],value}];
+  assert.equal(h.c.persistDraft(),true);
+  return h.c.ownDraftKey();
+}
 function acceptedState(h){
   return plain(Object.fromEntries(["edits","saved","smoothing","savedSmoothing","motion","savedMotion","undoStack","redoStack",
     "preview","confirmedPreview","editingId","sourceSystem","data"].map(key=>[key,h.state[key]])));
@@ -66,9 +84,9 @@ function acceptedState(h){
       assert.equal(h.values.get(h.key),JSON.stringify(draft));assert.deepEqual(plain(h.state.edits),saved);assert.equal(h.requests.length,0);
     });
   }
-  await test("malformed JSON is retained until explicit discard",()=>{
+  await test("malformed JSON is retained until explicit discard",async()=>{
     const h=harness();h.offer("{broken");assert.equal(h.button("恢复草稿"),undefined);
-    assert.equal(h.values.get(h.key),"{broken");h.button("丢弃损坏草稿").onclick();assert.equal(h.values.has(h.key),false);
+    assert.equal(h.values.get(h.key),"{broken");await h.button("丢弃损坏草稿").onclick();assert.equal(h.values.has(h.key),false);
     assert.deepEqual(plain(h.state.edits),saved);assert.equal(h.requests.length,0);
   });
   await test("identical draft is removed without a false recovery prompt",()=>{
@@ -131,9 +149,10 @@ function acceptedState(h){
   });
   await test("persistence keeps accepted values, excluding unconfirmed temporary edits",()=>{
     const h=harness();h.state.edits=h.payload().edits;h.state.tx={changed:true,edits:[{...saved[0],value:.9}]};
-    assert.equal(h.c.persistDraft(),true);const draft=JSON.parse(h.values.get(h.key));assert.deepEqual(draft.edits,h.payload().edits);
+    const own=h.c.ownDraftKey();
+    assert.equal(h.c.persistDraft(),true);const draft=JSON.parse(h.values.get(own));assert.deepEqual(draft.edits,h.payload().edits);
     assert.deepEqual(draft.motion,motion);assert.equal(draft.source_system,"b01");assert.equal(draft.analysis_id,"a");
-    h.state.edits=plain(saved);h.state.tx=null;h.c.persistDraft();assert.equal(h.values.has(h.key),false);
+    h.state.edits=plain(saved);h.state.tx=null;h.c.persistDraft();assert.equal(h.values.has(own),false);
   });
   await test("storage failure prevents keep-and-switch; cancellation never touches pending or storage",async()=>{
     const h=harness();h.state.edits=h.payload().edits;h.storage.setItem=()=>{throw Error("quota exceeded");};
@@ -151,6 +170,80 @@ function acceptedState(h){
     const h=harness(),attempt=()=>{const event={prevented:false,preventDefault(){this.prevented=true;}};h.events.beforeunload(event);return event;};
     assert.equal(attempt().prevented,false);h.state.edits=h.payload().edits;assert.equal(attempt().prevented,true);
     h.state.edits=plain(saved);h.state.motionTx={changed:true};const event=attempt();assert.equal(event.prevented,true);assert.equal(event.returnValue,"");
+  });
+  await test("parallel tabs, reset, save and re-opening a revision never erase another draft",async()=>{
+    const values=new Map(),a=harness(values,"a"),b=harness(values,"b");
+    const first=edit(a,.34),second=edit(b,-.23),other=values.get(second);
+    assert.notEqual(first,second);assert.equal(values.size,2);
+    edit(a,.5);assert.equal(values.get(second),other);
+    edit(a,.4);assert.equal(values.has(first),false);assert.equal(values.get(second),other);
+    edit(a,.34);await a.c.saveCurrentRevision();
+    assert.equal(values.has(first),false);assert.equal(values.get(second),other);
+    b.state.draftSession++;
+    assert.notEqual(edit(b,-.65),second);assert.equal(values.get(second),other);
+  });
+  await test("recovery copies a live draft, refuses to discard it, and leaves the original editable",async()=>{
+    const values=new Map(),locks=editorLocks(),a=harness(values,"a",locks),b=harness(values,"b",locks);
+    const first=edit(a,.34),before=values.get(first);
+    b.c.offerSavedDraft();await b.button("丢弃本地草稿").onclick();
+    assert.match(b.notices.at(-1).text,/正在编辑/);assert.equal(values.get(first),before);
+    await b.button("恢复草稿").onclick();
+    assert.equal(b.state.edits[0].value,.34);assert.equal(values.get(first),before);
+    edit(b,-.21);assert.equal(values.get(first),before);
+    a.c.releaseDraftLock();b.c.releaseDraftLock();
+  });
+  await test("select one of several drafts including a corrupt legacy value, consume only the chosen closed copy",async()=>{
+    const values=new Map(),locks=editorLocks(),h=harness(values,"recover",locks),first=h.key+":tab:A",second=h.key+":tab:B";
+    const old=JSON.stringify({...h.payload(),saved_at:"2026-01-01T00:00:00Z"});
+    values.set(first,old);values.set(h.key,"{bad");
+    values.set(second,JSON.stringify({...h.payload(),edits:[{...saved[0],value:-.23}],saved_at:"2026-01-02T00:00:00Z"}));
+    values.set(h.key+"-different:tab:C",old);
+    h.c.offerSavedDraft();
+    const picker=h.get("draft-recovery").children.find(c=>c.tag==="select");
+    assert.equal(picker.value,second);assert.equal(picker.children.length,3);
+    assert.match(picker.children[0].textContent,/-0.23/);assert.match(picker.children[2].textContent,/无法读取/);
+    h.c.offerSavedDraft(first);await h.button("恢复草稿").onclick();
+    assert.equal(h.state.edits[0].value,.47);assert.equal(values.has(first),false);
+    assert.equal(values.has(second),true);assert.equal(values.get(h.key),"{bad");
+    assert.equal(JSON.parse(values.get(h.c.ownDraftKey())).edits[0].value,.47);
+    h.c.releaseDraftLock();
+  });
+  await test("failed copy write leaves the recoverable source and an independent, persistent warning",async()=>{
+    const h=harness(new Map(),"page",editorLocks());h.offer();
+    const before=h.values.get(h.key);h.storage.setItem=()=>{throw Error("quota");};
+    await h.button("恢复草稿").onclick();
+    assert.equal(h.values.get(h.key),before);assert.equal(h.values.has(h.c.ownDraftKey()),false);
+    assert.equal(h.state.edits[0].value,.47);
+    h.c.notice("an unrelated message");assert.equal(h.get("draft-storage-warning").hidden,false);
+    assert.match(h.get("draft-storage-warning").textContent,/正式修订/);
+    h.c.releaseDraftLock();
+  });
+  await test("storage denied is never offered as a corrupt, discardable draft",()=>{
+    const h=harness();h.storage.getItem=()=>{throw Error("blocked");};h.c.offerSavedDraft();
+    assert.equal(h.get("draft-recovery").hidden,true);assert.equal(h.button("丢弃损坏草稿"),undefined);
+    assert.match(h.get("draft-storage-warning").textContent,/无法读取/);
+  });
+  await test("stale buttons cannot overwrite already accepted local changes",async()=>{
+    const h=harness();h.offer();const action=h.button("恢复草稿"),discard=h.button("丢弃本地草稿"),original=h.values.get(h.key);
+    const own=edit(h,.22);await action.onclick();await discard.onclick();
+    assert.equal(h.state.edits[0].value,.22);assert.equal(h.requests.length,0);assert.equal(h.values.get(h.key),original);
+    assert.equal(JSON.parse(h.values.get(own)).edits[0].value,.22);
+  });
+  await test("discard reconfirms the exact snapshot even if another tab writes during confirmation",async()=>{
+    const h=harness();h.offer();const original=h.values.get(h.key);
+    h.c.confirmAction=async()=>false;await h.button("丢弃本地草稿").onclick();
+    assert.equal(h.values.get(h.key),original);
+    h.c.confirmAction=async()=>{h.values.set(h.key,"newer");return true;};
+    await h.button("丢弃本地草稿").onclick();assert.equal(h.values.get(h.key),"newer");
+  });
+  await test("a failed local input preview never commits edits, history, storage or a successor",async()=>{
+    const h=harness(),tx={edits:h.payload().edits,loadSerial:1,project:"p",revision:"r",smoothing};
+    h.state.confirmQueue=[tx,{...tx}];h.state.redoStack.push({edits:[]});const before=acceptedState(h);
+    h.c.localEmotion=()=>{throw Error("preview unavailable");};
+    h.c.startConfirmationWorker();await h.state.confirmPromise;
+    assert.equal(h.requests.length,1);assert.equal(h.state.confirmQueue.length,0);
+    assert.equal(h.values.size,0);assert.deepEqual(acceptedState(h),before);
+    assert.equal(h.state.tx.valid,false);assert.match(h.state.tx.error,/preview unavailable/);
   });
   console.log(JSON.stringify({checks,passed:checks.filter(x=>x.passed).length,total:checks.length},null,2));
   if(checks.some(x=>!x.passed))process.exitCode=1;

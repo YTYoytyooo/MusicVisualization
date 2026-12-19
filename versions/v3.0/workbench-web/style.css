@@ -47,4 +47,10 @@ canvas#timeline{touch-action:none}
 .editor-shortcuts>a:focus-visible,.model-reference>summary:focus-visible,.new-project>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 #timeline-section,#editor-inspector,#output-controls{scroll-margin-top:16px}
 #output-controls{scroll-margin-top:64px}
+.draft-warning,#draft-recovery{margin:0 0 16px;padding:12px 14px;border:1px solid #4b626e;border-radius:9px;background:#172b36;font-size:13px}
+.draft-warning{color:#ffdcbe;border-color:#89603d;background:#37291e}
+#draft-recovery{min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+#draft-recovery select{flex:1 1 270px;min-width:0;max-width:100%;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+#draft-recovery small{flex-basis:100%;line-height:1.6;font-size:12px}
+#draft-recovery .invalid{color:var(--warn)}
 @media(max-width:700px){.model-driver{grid-template-columns:minmax(0,1fr)}.model-driver>.hint{margin:0}.editor-shortcuts>a{padding:8px 10px}}
