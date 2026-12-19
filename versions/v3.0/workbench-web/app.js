@@ -2654,6 +2654,55 @@
       await pollJobs();
     }finally{state.busy=false;updateDraft();}
   });
+  function installMediaRetry(id, name, anchor) {
+    const media=$(id), panel=node("div",undefined,"media-error");
+    const message=node("span"), retry=node("button","重新加载"+name,"quiet");
+    panel.id=id+"-error";panel.hidden=true;
+    message.setAttribute("role","status");
+    retry.id="retry-"+id;retry.type="button";
+    panel.append(message,retry);
+    anchor.after(panel);
+    let retrying="";
+    function refresh() {
+      const src=media.getAttribute("src")&&media.src;
+      const failed=src&&media.error&&(!media.currentSrc||media.currentSrc===src);
+      if(failed||!src||src!==retrying||media.readyState>=1)retrying="";
+      panel.hidden=!failed&&!retrying;
+      retry.disabled=!failed;
+      if(panel.hidden)return;
+      if(!failed){
+        message.textContent="正在重新加载"+name+"…";
+        return;
+      }
+      const reason=media.error.code===2?"读取中断":media.error.code===3?"解码失败":"无法加载";
+      message.textContent=name+reason+"。请检查本地服务和文件，再重试。";
+    }
+    retry.onclick=()=>{
+      if(!state.data||state.loading||!media.error||!media.getAttribute("src"))return;
+      const rate=media.playbackRate;
+      if(id==="audio")audioRecovery.reset();
+      // Reload only this element. Keep the editor's absolute clock, including
+      // positions outside a short video. The metadata handlers seek once ready.
+      if(id==="video")state.deferredVideoSeek=true;
+      state.mediaSeeks.clear(media);
+      retrying=media.src;
+      media.load();
+      media.playbackRate=rate;
+      refresh();
+    };
+    media.addEventListener("error",()=>{
+      if(media.error&&state.playback?.media===media){
+        state.playback=null;
+        stopPlaybackFrame();
+        media.pause();
+      }
+      refresh();
+    });
+    for(const event of ["emptied","loadstart","loadedmetadata"])media.addEventListener(event,refresh);
+  }
+  installMediaRetry("audio","原曲",$("audio-panel").querySelector(".transport"));
+  installMediaRetry("video","当前视频",$("video-stage"));
+  installMediaRetry("compare-video","参考视频",$("compare-video"));
   for(const id of ["video","compare-video"]) $(id).addEventListener("error",updateComparison);
   $("compare-enabled").onchange=updateComparison;
   $("compare-sound").onchange=updateComparison;

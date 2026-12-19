@@ -31,13 +31,15 @@ async function workflow(browser) {
   const ctx = await browser.newContext({viewport: {width: 1366, height: 800}, locale: "zh-CN"});
   ctx.setDefaultTimeout(12000);
   const errors = [], writes = [];
-  let interruptRead = true;
+  let interruptRead = true, firstPage;
   await ctx.route("**/*", async route => {
     const request = route.request(), url = new URL(request.url());
     if (url.origin !== origin) {
       errors.push("Unexpected origin: " + url.origin);
       return route.abort();
     }
+    if (url.pathname.endsWith("/audio") && request.frame().page() === firstPage)
+      return route.fulfill({status: 200, contentType: "audio/wav", body: "broken fixture"});
     if (url.pathname.endsWith("/revisions") && request.method() === "POST")
       writes.push(request.postDataJSON().base_revision);
     if (interruptRead && url.searchParams.get("revision") === "r000001" && request.method() === "GET") {
@@ -46,19 +48,37 @@ async function workflow(browser) {
     }
     await route.continue();
   });
-  async function open(revision) {
+  async function open(revision, interruptAudio = false) {
     const page = await ctx.newPage();
+    if (interruptAudio) firstPage = page;
     page.on("pageerror", e => errors.push(e.message));
     await page.goto(origin, {waitUntil: "domcontentloaded"});
     await ready(page, revision);
     return page;
   }
-  const a = await open("r000000"), b = await open("r000000");
+  const a = await open("r000000", true), b = await open("r000000");
   await a.bringToFront();
   await a.locator("#playhead").fill("1.5");
   await a.locator("#playhead").press("Tab");
   await a.waitForFunction(() => document.querySelector("#value-V").textContent === "V —");
   assert.equal(await a.locator("#value-A").textContent(), "A 0.200");
+  await a.setViewportSize({width: 320, height: 780});
+  const retry = a.locator("#retry-audio");
+  await retry.waitFor({state: "visible"});
+  const clock = await a.locator("#clock").boundingBox();
+  const warning = await a.locator("#audio-error").boundingBox();
+  assert.ok(clock.y + clock.height < warning.y);
+  assert.equal(await a.evaluate(() => document.documentElement.scrollWidth), 320);
+  await retry.scrollIntoViewIfNeeded();
+  await shot(a, "audio-retry");
+  firstPage = null;
+  await retry.click();
+  await a.waitForFunction(() => {
+    const media = document.querySelector("#audio");
+    return document.querySelector("#audio-error").hidden && media.readyState >= 1 &&
+      media.paused && !media.seeking && Math.abs(media.currentTime - 1.5) < .001;
+  });
+  await a.setViewportSize({width: 1366, height: 800});
   await a.locator("#loop-a").fill("8.2");
   await a.locator("#loop-b").fill("8.3");
   await a.locator("#render-ab").click();

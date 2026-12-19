@@ -236,7 +236,7 @@
       Number.isInteger(item.frames)&&item.frames>0&&check.frames===item.frames&&check.audio_samples>0&&
       width>0&&height>0&&fps>0&&check.width===width&&check.height===height&&check.fps===fps;
     return {preview,kind,range,option,format,origin,driver,requested:requested===range?"":requested,
-      verification:decoded?item.frames+" 帧及音轨已完整解码核验":""};
+      verification:decoded?"生成时已完整解码核验 "+item.frames+" 帧及音轨":""};
   }
   async function prepareSwitch(choice,actions){
     if(choice==='cancel')return false;

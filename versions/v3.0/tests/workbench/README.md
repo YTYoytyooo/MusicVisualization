@@ -21,7 +21,7 @@ $py = ".\data\training\next_va\env\Scripts\python.exe"
 & $py versions/v3.0/tests/workbench/browser_smoke.py --chrome "C:\Program Files\Google\Chrome\Application\chrome.exe" --screenshots
 ```
 
-脚本在随机本机端口启动隔离服务，使用 12 秒静音和带有单维缺口的测试曲线。测试覆盖同源双标签编辑冲突、写入成功但读取暂时失败、重试读取、390 像素窄屏找回旧草稿，以及 8.2 至 8.3 秒的 30 FPS 输出帧数预估。测试结束后直接核对磁盘上的修订内容、父版本与原文件哈希。整个过程关闭素材发现和任务队列，不执行视频生成。可选的截图保存在新建的 `data/v3.0/test-workbench/screenshots-*` 目录。
+脚本在随机本机端口启动隔离服务，使用 12 秒静音和带有单维缺口的测试曲线。测试覆盖 320 像素窄屏原曲加载失败和就地重试、同源双标签编辑冲突、写入成功但读取暂时失败、重试读取、390 像素窄屏找回旧草稿，以及 8.2 至 8.3 秒的 30 FPS 输出帧数预估。测试结束后直接核对磁盘上的修订内容、父版本与原文件哈希。整个过程关闭素材发现和任务队列，不执行视频生成。可选的截图保存在新建的 `data/v3.0/test-workbench/screenshots-*` 目录。
 
 ## 带本机历史证据的额外核验
 

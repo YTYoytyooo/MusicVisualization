@@ -89,6 +89,8 @@ canvas#timeline{touch-action:none}
 .audio-line{display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;gap:14px}
 .audio-label{color:var(--muted);font-size:12px}
 .audio-line audio{display:block;min-width:0}
+.media-error{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;padding:10px 12px;margin-top:10px;border:1px solid #8d494c;background:#341e2a;border-radius:8px;color:#ffdce0;font-size:13px;line-height:1.55}
+.media-error .quiet{border-color:#ae676b;color:#ffe6e7}
 #clock{color:var(--accent);letter-spacing:.02em;font:600 16px/1.4 Consolas,monospace}
 .transport{display:flex;align-items:center;gap:8px 12px;margin-top:9px;flex-wrap:wrap}
 .transport input{width:100px;padding:6px 8px}
@@ -131,7 +133,8 @@ canvas#timeline{touch-action:none}
   .audio-card{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
   .audio-line,.transport{display:contents}
   .audio-line .audio-label{display:none}
-  .audio-line audio,.transport .hint{grid-column:1/-1}
+  .audio-line audio,.transport .hint,#audio-error{grid-column:1/-1}
+  #audio-error{margin-top:0}
   .transport .hint{margin:0}
   .transport button{grid-column:1/-1}
   .transport input{width:86px}

@@ -12,7 +12,7 @@ assert.equal(clip.range,"12.033 – 14.100");
 assert.equal(clip.requested,"12.040 – 14.080");
 assert.match(clip.option,/12\.033.*640 × 360.*r1.*b01.*clip/);
 assert.match(clip.format,/分析版.*近似/);
-assert.match(clip.verification,/62 帧/);
+assert.match(clip.verification,/生成时.*62 帧/);
 assert.equal(describe({actual_start:0,actual_end:30}).kind,"整曲");
 assert.equal(describe({actual_start:0,actual_end:29.9}).kind,"修订片段");
 assert.equal(describe({kind:"preview",actual_start:0,actual_end:30}).kind,"局部快照");
