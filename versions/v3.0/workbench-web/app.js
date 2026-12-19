@@ -487,7 +487,10 @@
       draftStorageWarning();
       if(!changed)releaseDraftLock();
     }
-    if(changed)$("draft-recovery").hidden=true;
+    if(changed){
+      $("draft-recovery").hidden=true;
+      $("other-drafts").hidden=true;
+    }
     else offerSavedDraft();
     return result.ok;
   }
@@ -504,10 +507,46 @@
       (Array.isArray(motion?.overrides)&&motion.overrides.length?" · "+motion.overrides.length+" 段运动":"")+
       (smoothing?.enabled?" · 平滑":"")+" · "+date;
   }
+  function offerOtherDrafts(){
+    const el=$("other-drafts");
+    const preferred=$("draft-revision")?.value;
+    el.hidden=true;
+    el.replaceChildren();
+    if(state.loading||!state.data||dirty())return;
+    const groups=StudioWorkbenchState.otherRevisionDrafts(localStorage,state.data.revisions||[],
+      state.data.project,revisionId(),draftKey,defaultMotion);
+    if(!groups.length)return;
+    const serial=state.loadSerial;
+    const picker=node("select");
+    picker.id="draft-revision";
+    picker.setAttribute("aria-label","选择有草稿的其他修订");
+    for(const group of groups){
+      const option=node("option",group.id+" · "+group.driver+" · "+group.count+" 份草稿");
+      option.value=group.id;
+      picker.append(option);
+    }
+    if(groups.some(g=>g.id===preferred))picker.value=preferred;
+    const open=node("button","查看该修订","quiet");
+    open.onclick=run(async()=>{
+      if(state.loading||state.busy||serial!==state.loadSerial||dirty()||pending()||state.drag||
+          !groups.some(g=>g.id===picker.value))return;
+      await loadProject(projectId(),picker.value);
+      if($("draft-recovery").hidden)notice("已切换修订。此修订当前没有可恢复的本地草稿。");
+      else {
+        $("draft-choice")?.focus({preventScroll:true});
+        $("draft-recovery").scrollIntoView({block:"center"});
+      }
+    });
+    el.append(node("strong","其他修订有本地草稿"),picker,open,
+      node("small","先查看对应修订，再选择要恢复的草稿。切换时保留已保存的版本。"));
+    el.disabled=state.busy||pending();
+    el.hidden=false;
+  }
   function offerSavedDraft(preferredKey) {
     const el=$("draft-recovery");
     el.hidden=true;
     el.replaceChildren();
+    $("other-drafts").hidden=true;
     if (state.loading || !state.data || dirty()) return;
     const id=projectId(),revision=revisionId(),base=draftKey(id,revision),serial=state.loadSerial;
     const sameProject=()=>!state.loading && state.data && state.loadSerial===serial &&
@@ -515,6 +554,7 @@
     const currentContext=()=>sameProject() && !state.busy && !pending() && !dirty();
     let copies;
     try{
+      offerOtherDrafts();
       copies=StudioWorkbenchState.draftCopies(localStorage,base).filter(copy=>{
         const d=copy.draft;
         copy.invalid=!d || d.project_id!==id || d.base_revision!==revision || d.source_system!==state.sourceSystem ||
@@ -891,6 +931,7 @@
       changed ? "草稿已修改 · 尚未保存" : state.data ? "已保存 · " + revisionId() : "尚未选择项目";
     $("draft-state").classList.toggle("dirty", changed);
     $("draft-recovery").disabled=blocked||changed||pending();
+    $("other-drafts").disabled=blocked||changed||pending();
     $("save-revision").disabled = (!changed && !historical && !pending()) || blocked || Boolean(state.tx?.error||state.motionTx?.error);
     $("save-revision").textContent = pending() ? "确认当前调整并保存" : historical ? "以此草稿恢复为新版本" : "保存为新修订";
     updateOutputRange();
@@ -1080,7 +1121,10 @@
   }
   async function guardSwitch(){
     if(!state.data||(!dirty()&&!pending()))return true;
-    const choice=await dialogChoice("switch-dialog");
+    const choice=await dialogChoice("switch-dialog",revisionId()===state.data.project.current_revision?
+      "先处理草稿，再切换项目或修订。":
+      "你正在编辑历史修订 "+revisionId()+"。保存会创建新的当前版本。原有版本全部保留，"+
+      state.data.project.current_revision+" 的其他修改不会自动合并。");
     // Invalid temporary edits must be corrected/cancelled explicitly, never silently lost.
     return StudioWorkbenchState.prepareSwitch(choice,{finishPending,saveRevision:saveCurrentRevision,persistDraft});
   }
@@ -1153,6 +1197,8 @@
     // Remove old restore/discard actions immediately, before any awaited request.
     $("draft-recovery").hidden=true;
     $("draft-recovery").replaceChildren();
+    $("other-drafts").hidden=true;
+    $("other-drafts").replaceChildren();
     $("notice").replaceChildren();
     $("notice").hidden = true;
     state.playback = null;
@@ -2618,7 +2664,8 @@
     if (!state.data || state.loading || state.busy ||
         (!dirty() && !pending() && revisionId() === state.data.project.current_revision)) return;
     if (revisionId() !== state.data.project.current_revision &&
-        !await confirmAction("从历史修订保存", "保存将以这份草稿创建新的当前版本，不覆盖已有历史。", "保存新修订")) return;
+        !await confirmAction("从历史修订保存", "将以 "+revisionId()+" 的当前内容创建新修订，作为项目最新版。"+
+          "原有版本全部保留，"+state.data.project.current_revision+" 中的其他修改不会自动合并。", "保存新修订")) return;
     await saveCurrentRevision();
   });
   $("render-form").onsubmit = run(async event => {
@@ -2857,8 +2904,7 @@
   });
   window.addEventListener("storage",event=>{
     if(!state.data||state.loading||dirty())return;
-    const base=draftKey(projectId(),revisionId());
-    if(event.key===null||event.key===base||event.key.startsWith(base+":tab:"))
+    if(event.key===null||event.key.startsWith("musicvisualization-v3:draft:"+projectId()+":"))
       offerSavedDraft($("draft-choice")?.value);
   });
   window.addEventListener("beforeunload", event => {

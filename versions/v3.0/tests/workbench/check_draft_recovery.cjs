@@ -38,7 +38,7 @@ function harness(values=new Map(),pageId="a",locks=null){
   vm.createContext(c);
   vm.runInContext(["dirty","projectId","revisionId","urlId","projectRoute","draftKey","pending"].map(declaration).join("\n")+"\n"+
     ["transactionContext","pushHistory","run","ownDraftKey","releaseDraftLock","draftStorageWarning",
-      "persistDraft","draftDescription","offerSavedDraft","applyDraft","startConfirmationWorker","saveCurrentRevision"].map(fn).join("\n")+
+      "persistDraft","draftDescription","offerOtherDrafts","offerSavedDraft","applyDraft","startConfirmationWorker","saveCurrentRevision"].map(fn).join("\n")+
     "\nthis.getDraftKey=()=>draftKey(projectId(),revisionId());",c);
   const unload=source.match(/  window\.addEventListener\("beforeunload", event => \{[\s\S]*?\n  \}\);/);assert.ok(unload);vm.runInContext(unload[0],c);
   const payload=()=>({project_id:"p",base_revision:"r",source_system:"b01",analysis_id:"a",edits:[{...plain(saved[0]),value:.47}],

@@ -31,6 +31,40 @@
     }
     return copies.sort((a,b)=>b.time-a.time||a.key.localeCompare(b.key));
   }
+  // Discover other revisions in one pass over this origin's keys. The index
+  // can navigate to an existing revision, never restore or remove a value.
+  function otherRevisionDrafts(storage,known,project,active,makeKey,defaultMotion){
+    const noSmoothing={enabled:false,window_seconds:.5};
+    const revisions=new Map();
+    for(const row of known){
+      if(row.id===active)continue;
+      const driver=row.source_system||project.source_system||"B01";
+      revisions.set(makeKey(project.id,row.id,driver),{row,driver});
+    }
+    const groups=new Map();
+    if(!revisions.size)return [];
+    for(let i=0;i<storage.length;i++){
+      const key=storage.key(i);
+      if(!key)continue;
+      const entry=revisions.get(key.split(":tab:",1)[0]);
+      if(!entry)continue;
+      const {row,driver}=entry;
+      const value=storage.getItem(key);
+      let draft;
+      try{draft=JSON.parse(value);}catch{continue;}
+      if(!draft||draft.project_id!==project.id||draft.base_revision!==row.id||
+         draft.source_system!==driver||draft.analysis_id!==(project.analysis_id||null)||
+         !Array.isArray(draft.edits))continue;
+      if(JSON.stringify(draft.edits)===JSON.stringify(row.edits||[])&&
+         JSON.stringify(draft.smoothing||noSmoothing)===JSON.stringify(row.smoothing||noSmoothing)&&
+         JSON.stringify(draft.motion||defaultMotion())===JSON.stringify(row.motion||defaultMotion()))continue;
+      const group=groups.get(row.id)||{id:row.id,count:0,driver,time:0};
+      group.count++;
+      group.time=Math.max(group.time,typeof draft.saved_at==="string"&&Date.parse(draft.saved_at)||0);
+      groups.set(row.id,group);
+    }
+    return [...groups.values()].sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id));
+  }
   // Hold a lock only for the life of an open editor. A recovery in another
   // tab may copy that editor's work, but must not consume its safety copy.
   function holdDraft(locks,key){
@@ -213,5 +247,5 @@
       throw new Error('无法保存本地草稿，已阻止切换。请保存为正式修订，或修复浏览器存储后重试。');
     return true;
   }
-  return {writeDraft,draftCopies,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createJobUpdates,createProjectRequestQueue,createMediaSeeks,watchAudioSeek,outputFrames,outputDownloads,describeOutput,prepareSwitch};
+  return {writeDraft,draftCopies,otherRevisionDrafts,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createJobUpdates,createProjectRequestQueue,createMediaSeeks,watchAudioSeek,outputFrames,outputDownloads,describeOutput,prepareSwitch};
 });

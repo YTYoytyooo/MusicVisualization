@@ -48,6 +48,10 @@ canvas#timeline{touch-action:none}
 #timeline-section,#editor-inspector,#output-controls{scroll-margin-top:16px}
 #output-controls{scroll-margin-top:64px}
 .draft-warning,#draft-recovery{margin:0 0 16px;padding:12px 14px;border:1px solid #4b626e;border-radius:9px;background:#172b36;font-size:13px}
+#other-drafts{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;margin:0 0 14px;padding:10px 12px;border:1px solid #5b5345;border-radius:9px;background:#272729;font-size:12px}
+#other-drafts strong{color:var(--warn)}
+#other-drafts select{flex:1 1 230px;min-width:0;max-width:100%;text-overflow:ellipsis}
+#other-drafts small{flex-basis:100%;font-size:12px;line-height:1.5}
 .draft-warning{color:#ffdcbe;border-color:#89603d;background:#37291e}
 #draft-recovery{min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 #draft-recovery select{flex:1 1 270px;min-width:0;max-width:100%;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
