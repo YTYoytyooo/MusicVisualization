@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const {chromium} = require("playwright");
-const [port, chrome, screenshots, primary, secondary] = process.argv.slice(2);
+const [port, chrome, screenshots, primary, secondary, short] = process.argv.slice(2);
 assert.match(port, /^\d+$/);
 const origin = "http://127.0.0.1:" + port;
 const shot = (page, name) => screenshots && page.screenshot({
@@ -170,6 +170,25 @@ async function workflow(browser) {
     await canvas.click({position:{x:120,y:30}});
     assert.equal(Number(await restored.locator("#playhead").inputValue()),0);
   }
+  await restored.locator("#view-start").fill("8");
+  await restored.locator("#view-end").fill("11");
+  await restored.locator("#view-apply").click();
+  await restored.locator("#playhead").fill("10.2");
+  await restored.locator("#playhead").press("Tab");
+  await restored.locator("#project-toggle").click();
+  await restored.locator('[data-project-id="' + short + '"]').click();
+  await restored.waitForFunction(id => !document.querySelector("#editor").inert &&
+    (document.querySelector("#project-list .active")?.dataset.projectId === id ||
+     !document.querySelector("#notice").hidden), short);
+  await shot(restored,"switch-to-short");
+  assert.equal(await restored.locator("#project-title").textContent(),"Short project",
+    await restored.locator("#notice").innerText());
+  await restored.waitForFunction(()=>document.querySelector("#audio").duration===3);
+  assert.equal(Number(await restored.locator("#playhead").inputValue()),0);
+  assert.equal(Number(await restored.locator("#view-start").inputValue()),0);
+  assert.equal(Number(await restored.locator("#view-end").inputValue()),3);
+  assert.equal(Number(await restored.locator("#loop-b").inputValue()),3);
+  assert.match(await restored.locator("#sample-position").innerText(),/1 \/ 6/);
   assert.deepEqual(errors, []);
   await ctx.close();
   console.log("PASS: independent gaps, A/B frames, read retry, conflicting edits and mobile draft recovery");

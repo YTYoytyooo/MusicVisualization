@@ -18,30 +18,31 @@ sys.path.insert(0, str(ROOT))
 from tools.train_next_v2.v3_workbench.studio import server, store
 
 
-def fixture(root, name='Browser regression'):
-    audio = root / 'source.wav'
+def fixture(root, name='Browser regression', seconds=12):
+    audio = root / f'source-{seconds}.wav'
+    count = seconds * 2
     with wave.open(str(audio), 'wb') as stream:
         stream.setnchannels(1)
         stream.setsampwidth(2)
         stream.setframerate(8000)
-        stream.writeframes(np.zeros(8000 * 12, dtype='<i2').tobytes())
-    mask = np.ones((24, 2), dtype=bool)
+        stream.writeframes(np.zeros(8000 * seconds, dtype='<i2').tobytes())
+    mask = np.ones((count, 2), dtype=bool)
     mask[3, 0] = False
     project = store.create_project(
         root / 'works', name, audio, None, None,
-        {'duration': 12., 'tempo': 120., 'beat_times': (np.arange(24) * .5).tolist()},
-        systems={'b01': dict(values=np.tile([.1, .2], (24, 1)), mask=mask,
-                             times_us=np.arange(24) * 500000, step_us=500000,
+        {'duration': float(seconds), 'tempo': 120., 'beat_times': (np.arange(count) * .5).tolist()},
+        systems={'b01': dict(values=np.tile([.1, .2], (count, 1)), mask=mask,
+                             times_us=np.arange(count) * 500000, step_us=500000,
                              model_sha256='fixture')},
         source_system='b01', provenance={'kind': 'synthetic'})
     if name == 'Browser regression':
         # Only the first disposable project has read-only reference tracks.
         reference = project / 'analysis/legacy.npz'
-        np.savez_compressed(reference, values=np.tile([0.,0.,.35,-.15,.6], (24,1)))
+        np.savez_compressed(reference, values=np.tile([0.,0.,.35,-.15,.6], (count,1)))
         acoustic = project / 'analysis/acoustic.json'
         store.atomic_json(acoustic, {'acoustic': {
-            'times_us': (np.arange(24) * 500000).tolist(), 'rms_dbfs': [-12.] * 24,
-            'spectral_centroid_hz': [800.] * 24, 'rms_amplitude': [.25] * 24}})
+            'times_us': (np.arange(count) * 500000).tolist(), 'rms_dbfs': [-12.] * count,
+            'spectral_centroid_hz': [800.] * count, 'rms_amplitude': [.25] * count}})
         metadata = store.read_json(project/'project.json')
         metadata['provenance'].update(
             legacy_reference_file='analysis/legacy.npz', legacy_reference_sha256=store.digest(reference),
@@ -83,9 +84,11 @@ def main():
             server, 'source_catalog', return_value={'analyses': [], 'library': [], 'v2_projects': []}):
         project = fixture(Path(tmp))
         other = fixture(Path(tmp), 'Independent project using the same audio')
+        short = fixture(Path(tmp), 'Short project', seconds=3)
         originals = [project / 'audio.wav', project / 'analysis/b01_raw.npz',
                      project / 'analysis/legacy.npz', project / 'analysis/acoustic.json',
-                     project / 'revisions/r000000/revision.json']
+                     project / 'revisions/r000000/revision.json', short / 'audio.wav',
+                     short / 'analysis/b01_raw.npz']
         hashes = [store.digest(path) for path in originals]
         with server.make_server(project.parent, 0, start_queue=False) as http:
             thread = threading.Thread(target=http.serve_forever, daemon=True)
@@ -93,14 +96,14 @@ def main():
             try:
                 subprocess.run(
                     [node, HERE / 'browser_smoke.cjs', str(http.server_port),
-                     str(args.chrome.resolve()) if args.chrome else '', shots, project.name, other.name],
+                     str(args.chrome.resolve()) if args.chrome else '', shots, project.name, other.name, short.name],
                     cwd=ROOT, check=True, timeout=120,
                     env=dict(os.environ, TEMP=tmp, TMP=tmp, TMPDIR=tmp))
             finally:
                 http.shutdown()
                 thread.join()
         check_revisions(project)
-        if store.load_revision(other)['id'] != 'r000000':
+        if any(store.load_revision(p)['id'] != 'r000000' for p in (other,short)):
             raise AssertionError('Unrelated project changed')
         if hashes != [store.digest(path) for path in originals]:
             raise AssertionError('Original audio, raw arrays or first revision changed')

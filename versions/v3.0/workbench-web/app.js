@@ -1296,6 +1296,10 @@
       draftStorageWarning();
       const sameRecording=StudioWorkbenchState.sameRecording(state.data?.project,data.project);
       state.data = data;
+      // Install the new clock before any view reads it. The old playhead
+      // may lie beyond a shorter song or the padded final video frame.
+      state.time=sameRecording?Math.max(0,Math.min(position,data.project.duration)):0;
+      if(!sameRecording)state.viewport={start:0,end:data.project.duration};
       // Reveal the editor before measuring canvas widths on the first load.
       document.body.classList.add("has-project");
       if (!document.activeElement?.closest("#project-library form")) setLibraryOpen(false);
@@ -1322,12 +1326,10 @@
       state.confirmedPreview = data.timeline;
       try { state.preview = state.confirmedPreview = localEmotion(state.edits); } catch { /* Read-only view remains available. */ }
       state.undoStack = []; state.redoStack = [];
-      cancelEditing();
-      state.time = sameRecording ? position : 0;
+      cancelEditing(false);
       $("loop-enabled").checked=false;
       if(!sameRecording){
         state.selectedRender=null;
-        state.viewport={start:0,end:data.project.duration};
         state.showAB=false;
         $("loop-a").value=0;$("loop-b").value=Math.min(10,data.project.duration);
         $("render-form").elements.start.value="0";$("render-form").elements.end.value="";
@@ -1366,7 +1368,7 @@
       $("playhead").max = data.project.duration;
       renderEdits();
       renderOutputs(sameRecording);
-      if(sameRecording)seek(position,undefined,true);
+      if(sameRecording)seek(state.time,undefined,true);
       else drawTimeline();
       // The response includes the project head even when viewing an old
       // revision. Keep the sidebar current without a second bootstrap.
@@ -1657,13 +1659,13 @@
     $("end-label").hidden = point; $("edit-end").required = !point;
     $("start-label").textContent = point ? "目标时间（秒）" : "开始时间（秒）";
   }
-  function cancelEditing() {
+  function cancelEditing(redraw=true) {
     if (state.tx) cancelAdjustment();
     state.editingId = null;
     $("edit-interpolation").value = "smootherstep";
     $("apply-edit").textContent = "添加修改";
     $("cancel-edit").hidden = true;
-    drawTimeline();
+    if(redraw)drawTimeline();
   }
   function fillEditForm(edit) {
     $("edit-layer").value = edit.layer; populateFields();
