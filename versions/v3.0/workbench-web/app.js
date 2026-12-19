@@ -2155,14 +2155,12 @@
   };
   $("overview").addEventListener("pointerdown",event=>{
     if(!state.data||state.loading||state.busy)return;
-    const rect=event.currentTarget.getBoundingClientRect(),duration=state.data.project.duration;
-    const time=Math.max(0,Math.min(duration,(event.clientX-rect.left-10)/(rect.width-20)*duration));
+    const time=overviewTime(event);
     state.overviewDrag={start:time,pointer:event.pointerId};event.currentTarget.setPointerCapture(event.pointerId);
   });
   $("overview").addEventListener("pointerup",event=>{
     const drag=state.overviewDrag;if(!drag)return;state.overviewDrag=null;
-    const rect=event.currentTarget.getBoundingClientRect(),duration=state.data.project.duration;
-    const end=Math.max(0,Math.min(duration,(event.clientX-rect.left-10)/(rect.width-20)*duration));
+    const end=overviewTime(event);
     if(Math.abs(end-drag.start)<.25){const span=viewRange().span;setViewport(end-span/2,end+span/2);seek(end);}
     else setViewport(Math.min(drag.start,end),Math.max(drag.start,end));
   });
@@ -2395,20 +2393,31 @@
     $("edit-start").focus();
     scheduleInput("edit-start");
   };
+  function plotPoint(event, capturedWidth) {
+    // Canvas paths use logical plot coordinates, before DPR and CSS rescaling.
+    // Narrow layouts shrink the minimum 280px plot. The overview has a border.
+    const canvas=event.currentTarget, rect=canvas.getBoundingClientRect();
+    const width=capturedWidth ?? Math.max(280,canvas.clientWidth);
+    const scale=(rect.width-2*canvas.clientLeft)/width;
+    return {x:(event.clientX-rect.left-canvas.clientLeft)/scale,
+      y:event.clientY-rect.top-canvas.clientTop,width,scale};
+  }
+  function overviewTime(event) {
+    const {x,width}=plotPoint(event), duration=state.data.project.duration;
+    return Math.max(0,Math.min(duration,(x-10)/(width-20)*duration));
+  }
   function seekFromCanvas(event) {
     if (!state.data || state.loading) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const range=viewRange();
-    seek(range.start+(event.clientX - rect.left - 52) / (rect.width - 67) * range.span);
+    const {x,width}=plotPoint(event), range=viewRange();
+    seek(range.start+(x-52)/(width-67)*range.span);
   }
   $("waveform").onclick = seekFromCanvas;
   $("motion-timeline").onclick=seekFromCanvas;
   $("visual-timeline").onclick = seekFromCanvas;
   $("timeline").addEventListener("pointerdown", event => {
     if (!state.data || state.loading || state.busy || event.button !== 0) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const x = event.clientX-rect.left, y = event.clientY-rect.top;
-    const handle = state.handles.find(h => Math.hypot(h.x-x,h.y-y) <= 12);
+    const {x,y,scale}=plotPoint(event);
+    const handle = state.handles.find(h => Math.hypot((h.x-x)*scale,h.y-y) <= 12);
     if (!handle) { seekFromCanvas(event); return; }
     if (pending()) { notice("请先确认或取消当前输入，再拖动关键帧。"); return; }
     const edit = state.edits.find(e => e.id === handle.editId);
@@ -2429,8 +2438,7 @@
     const drag = state.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
     event.preventDefault();
-    const rect = event.currentTarget.getBoundingClientRect(), g = drag.geometry;
-    const x=event.clientX-rect.left, y=event.clientY-rect.top;
+    const g=drag.geometry, {x,y}=plotPoint(event,g.right+15);
     const time = Math.max(0, Math.min(g.duration,g.view.start+(x-g.left)/(g.right-g.left)*g.view.span));
     const value = Math.max(-1,Math.min(1,g.high-(y-g.top)/(g.bottom-g.top)*(g.high-g.low)));
     $("edit-start").value = time.toFixed(3);
