@@ -313,6 +313,23 @@
     });
     return preview;
   }
+  // Navigate the immutable model clock. Plot rows also contain smoothing,
+  // edit and display points, so they cannot be used as sample indices.
+  function nativePosition(preview,timeUs){
+    const input=nativePreviews.get(preview);
+    if(!input)return null;
+    integer(timeUs,'time_us');
+    const {step,raw,durationUs,nominalStepUs,holdLastToEnd}=input;
+    if(timeUs>durationUs)throw new Error('播放时间超出歌曲范围');
+    const explicit=Array.isArray(step);
+    const count=explicit?step.length:Math.min(raw.length,Math.floor(durationUs/step)+1);
+    const next=explicit?upperBound(step,timeUs):Math.min(count,Math.floor(timeUs/step)+1);
+    const at=i=>i<0||i>=count?null:explicit?step[i]:i*step;
+    const index=next-1, time=at(index), exact=time===timeUs;
+    const gap=time===null||Boolean(explicit&&nominalStepUs&&timeUs-time>nominalStepUs&&
+      !(holdLastToEnd&&next===count));
+    return {index,count,time,exact,gap,previous:at(exact?index-1:index),next:at(next)};
+  }
   function emotionAt(preview, timeUs) {
     const input=nativePreviews.get(preview);
     if(!input)return null; // A read-only server plot has no native evaluator.
@@ -566,7 +583,7 @@
     }
     return [];
   }
-  return {validateEdits, emotionPreview, emotionAt, sourcePreview, visualPreview, ease, weightAt, applyEdits, visualAt, roundEven, plotIndices,validateSmoothing,smoothSource,sourceClock,createExtentCache,timeTicks,waveformPeaks,
+  return {validateEdits, emotionPreview, emotionAt, nativePosition, sourcePreview, visualPreview, ease, weightAt, applyEdits, visualAt, roundEven, plotIndices,validateSmoothing,smoothSource,sourceClock,createExtentCache,timeTicks,waveformPeaks,
     visualValidationTimes: (plan, durationUs, edits) => {
       integer(durationUs, 'duration_us', 1);
       validatePlan(plan, durationUs);

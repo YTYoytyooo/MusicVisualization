@@ -93,7 +93,12 @@
               <span><strong id="value-V">V —</strong><span id="source-V">原始 —</span></span>
               <span><strong id="value-A">A —</strong><span id="source-A">原始 —</span></span>
             </div>
-            <p class="hint">同一维度的原始值与修订值共用刻度，缺失处留空。通过校验的草稿保存在本机，可重新打开恢复。</p>
+            <fieldset id="sample-controls" class="native-samples" aria-label="按驱动模型的原始采样时刻检查" disabled>
+              <button type="button" class="quiet" id="sample-previous" aria-keyshortcuts="Shift+ArrowLeft" disabled>上一采样点</button>
+              <span id="sample-position">原始时钟待载入</span>
+              <button type="button" class="quiet" id="sample-next" aria-keyshortcuts="Shift+ArrowRight" disabled>下一采样点</button>
+            </fieldset>
+            <p class="hint">按 Shift + ← / → 逐点查看原始预测。原始值与修订值共用刻度，缺失维度显示为「—」。</p>
             <label class="display-smoothing-control">显示平滑参考<select id="display-smoothing"><option value="0">关闭</option><option value="0.5">0.5 秒</option><option value="1">1 秒</option><option value="2">2 秒</option></select><span class="hint">仅加一条参考线，不改变输出。要调整作品，请使用「制作基线平滑」。</span></label>
             <div class="audition" role="group" aria-label="片段试听">
               <div class="section-heading"><h3>片段试听</h3><label class="check-label"><input id="loop-enabled" type="checkbox">A/B 循环</label></div>
@@ -143,7 +148,7 @@
             <form id="edit-form">
               <div class="field-row"><label>调整层<select id="edit-layer"><option value="emotion">情绪层</option><option value="visual">视觉层</option></select></label><label>字段<select id="edit-field"></select></label></div>
               <label>操作<select id="edit-operation"><option value="point_target">单点目标（带过渡）</option><option value="interval_set">区间固定</option><option value="interval_offset">区间偏移</option></select></label>
-              <div class="field-row"><label><span id="start-label">目标时间（秒）</span><input id="edit-start" type="number" min="0" step="0.001" value="0" required></label><label id="end-label" hidden>结束时间（秒）<input id="edit-end" type="number" min="0" step="0.001" value="1"></label></div>
+              <div class="field-row"><label><span id="start-label">目标时间（秒）</span><input id="edit-start" type="number" min="0" step="0.000001" value="0" required></label><label id="end-label" hidden>结束时间（秒）<input id="edit-end" type="number" min="0" step="0.000001" value="1"></label></div>
               <label>目标值 / 偏移量<input id="edit-value" type="number" step="any" value="0.5" required><span id="field-hint" class="hint"></span></label>
               <div class="field-row"><label>进入过渡（秒）<input id="edit-in" type="number" min="0" step="0.1" value="1" required></label><label>退出过渡（秒）<input id="edit-out" type="number" min="0" step="0.1" value="1" required></label></div>
               <label>过渡方式<select id="edit-interpolation"><option value="smootherstep">柔和 · smootherstep（新建默认）</option><option value="smoothstep">平滑 · smoothstep</option><option value="linear">线性 · linear（兼容旧记录）</option></select></label>

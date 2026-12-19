@@ -928,6 +928,7 @@
     $("editor").setAttribute("aria-busy", String(state.loading || state.busy));
     $("revision-select").disabled = blocked;
     $("refresh-outputs").disabled = blocked;
+    $("sample-controls").disabled = blocked;
     $("source-system").disabled = blocked || pending();
     $("project-list").querySelectorAll("button").forEach(button => { button.disabled = state.loading || state.busy; });
     $("draft-state").textContent = state.loading ? "正在载入项目…" : pending() ? "临时预览 · 尚待确认" :
@@ -2163,7 +2164,9 @@
   }
   function readEmotion(t) {
     // Use the native song clock, not the preceding point of a decimated plot.
-    const point = StudioTimeline.emotionAt(t, Math.round(state.time * 1e6));
+    const timeUs=Math.round(state.time*1e6);
+    const point = StudioTimeline.emotionAt(t, timeUs);
+    showSamplePosition(StudioTimeline.nativePosition(t,timeUs));
     const sample = point ? -1 : sampleAt(t.times, state.time);
     const raw = point?.raw ?? t.raw?.[sample], effective = point?.effective ?? t.effective?.[sample];
     const baseline = point?.baseline ?? t.baseline?.[sample];
@@ -2175,6 +2178,34 @@
       $("source-"+name).textContent = "原始 " + fmt(raw?.[c]) +
         (t.smoothing?.enabled && baseline ? " · 制作基线 " + fmt(baseline[c]) : "");
     }
+  }
+  function showSamplePosition(position){
+    const prev=$("sample-previous"),next=$("sample-next"),label=$("sample-position");
+    prev.disabled=position?.previous==null;
+    next.disabled=position?.next==null;
+    let text="原始时钟不可用";
+    if(position){
+      const {index,count,time,gap,exact}=position;
+      if(gap)text=time===null?"首个采样点之前":"原始采样间断";
+      else {
+        const seconds=(time/1e6).toFixed(time%1000?6:3);
+        text=(exact?"原始采样点 ":"沿用采样点 ")+(index+1)+" / "+count+" · "+seconds+" 秒";
+      }
+    }
+    if(label.textContent!==text)label.textContent=text;
+  }
+  function stepSample(direction){
+    if(!state.data||state.loading||state.busy||state.drag)return;
+    const position=StudioTimeline.nativePosition(state.preview,Math.round(state.time*1e6));
+    const target=direction<0?position?.previous:position?.next;
+    if(target==null)return;
+    state.playback=null;
+    stopPlaybackFrame();
+    for(const id of ["audio","video","compare-video"])$(id).pause();
+    const time=target/1e6, range=viewRange();
+    const outside=time<range.start||time>range.end;
+    if(outside)setViewport(time-range.span/2,time+range.span/2,false);
+    seek(time,undefined,outside);
   }
   let paintedWaveform;
   function drawWaveform() {
@@ -2924,9 +2955,11 @@
   });
   $("visual-field").onchange = () => { requestVisualPlan(); drawVisual(); };
   $("visual-field").onfocus = () => requestVisualPlan();
+  $("sample-previous").onclick=()=>stepSample(-1);
+  $("sample-next").onclick=()=>stepSample(1);
   $("use-playhead").onclick = () => {
-    $("edit-start").value = state.time.toFixed(3);
-    $("edit-end").value = Math.min(state.data.project.duration, state.time + 1).toFixed(3);
+    $("edit-start").value = Math.round(state.time*1e6)/1e6;
+    $("edit-end").value = Math.min(durationUs(),Math.round(state.time*1e6)+1000000)/1e6;
     $("edit-start").focus();
     scheduleInput("edit-start");
   };
@@ -3133,7 +3166,11 @@
     const control=event.target instanceof Element&&(event.target.closest("input,textarea,select,button,a,summary,audio,video")||event.target.isContentEditable);
     if(!control&&state.data&&!state.loading&&!state.drag&&!event.ctrlKey&&!event.metaKey&&!event.altKey){
       if(["ArrowLeft","ArrowRight"].includes(event.key)){
-        event.preventDefault();seek(state.time+(event.key==="ArrowLeft"?-1:1));return;
+        const direction=event.key==="ArrowLeft"?-1:1;
+        event.preventDefault();
+        if(event.shiftKey)stepSample(direction);
+        else seek(state.time+direction);
+        return;
       }
       if(event.key===" "&&!event.shiftKey){
         event.preventDefault();

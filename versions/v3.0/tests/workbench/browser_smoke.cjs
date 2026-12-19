@@ -66,6 +66,13 @@ async function workflow(browser) {
   await a.locator("#playhead").press("Tab");
   await a.waitForFunction(() => document.querySelector("#value-V").textContent === "V —");
   assert.equal(await a.locator("#value-A").textContent(), "A 0.200");
+  await a.locator("#sample-previous").click();
+  assert.equal(Number(await a.locator("#playhead").inputValue()),1);
+  await a.locator("#sample-next").click();
+  assert.equal(Number(await a.locator("#playhead").inputValue()),1.5);
+  assert.match(await a.locator("#sample-position").textContent(),/4 \/ 24/);
+  assert.equal(await a.locator("#value-V").textContent(),"V —");
+  assert.equal(await a.locator("#value-A").textContent(),"A 0.200");
   await a.setViewportSize({width: 320, height: 780});
   const retry = a.locator("#retry-audio");
   await retry.waitFor({state: "visible"});
