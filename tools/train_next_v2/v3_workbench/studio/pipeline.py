@@ -358,9 +358,33 @@ def plan(path, revision, iterations=200, progress=None, cancel=None):
 
 
 def visual_at(states, state_times, times_us, edits):
-    from tools.train_next_v2.v3_workbench.legacy_pipeline import _interpolate_visual_state
-    base = np.array([[getattr(s, k) for k in VISUAL_FIELDS] for s in
-                     (_interpolate_visual_state(states, state_times / 1e6, t / 1e6) for t in times_us)])
+    """Batch the legacy keyframe interpolation without dropping validation probes."""
+    if not len(states) or len(states) != len(state_times):
+        raise ValueError('视觉规划时间与状态数量不匹配')
+    keys = np.array([[getattr(s, k) for k in VISUAL_FIELDS] for s in states], dtype=np.float64)
+    if len(states) == 1:
+        base = np.broadcast_to(keys[0], (len(times_us), len(VISUAL_FIELDS)))
+    else:
+        # Keep the original seconds arithmetic, including its order of
+        # operations at half-integer particle counts and trail lengths.
+        knots = np.asarray(state_times, dtype=np.float64) / 1e6
+        spans = np.diff(knots)
+        delta = np.diff(keys, axis=0)
+        hue = VISUAL_FIELDS.index('hue_base')
+        delta[:, hue] = (delta[:, hue] + 180.) % 360. - 180.
+        base = np.empty((len(times_us), len(VISUAL_FIELDS)), dtype=np.float64)
+        # Integer rounding boundaries can add many more probes than frames.
+        # Bound the size of temporary gathers even on a long recording.
+        for start in range(0, len(times_us), 16384):
+            block = slice(start, start + 16384)
+            t = np.asarray(times_us[block], dtype=np.float64) / 1e6
+            i = (np.searchsorted(knots, t, side='right') - 1).clip(0, len(keys) - 2)
+            dt = spans[i]
+            a = np.divide(t - knots[i], dt, out=np.zeros_like(t), where=dt > 0)
+            base[block] = keys[i] + a.clip(0., 1.)[:, None] * delta[i]
+        base[:, hue] %= 360.
+        for k in INTEGER_FIELDS:
+            base[:, VISUAL_FIELDS.index(k)] = np.rint(base[:, VISUAL_FIELDS.index(k)])
     values = apply_edits(base, times_us, edits, 'visual', VISUAL_FIELDS)
     for k in INTEGER_FIELDS:
         values[:, VISUAL_FIELDS.index(k)] = np.rint(values[:, VISUAL_FIELDS.index(k)])
