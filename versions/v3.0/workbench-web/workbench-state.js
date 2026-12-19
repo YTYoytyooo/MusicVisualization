@@ -132,6 +132,32 @@
       ["下载逐帧数值",render?.csv_url],["下载生效情绪",render?.effective_csv_url],
       ["下载视觉计划",render?.visual_csv_url],["下载输出记录",render?.manifest_url||render?.render_json_url]];
   }
+  function describeOutput(item,duration,clock){
+    const settings=item.settings||{},preview=item.kind==="preview";
+    const seconds=value=>typeof value==="number"&&Number.isFinite(value)&&value>=0?value:null;
+    const start=seconds(item.actual_start),end=seconds(item.actual_end);
+    const known=start!==null&&end!==null&&end>start;
+    const from=seconds(item.start??settings.start),until=item.end??settings.end,to=seconds(until);
+    const requested=from!==null&&(until===null||to>from)
+      ? clock(from)+" – "+(to===null?"曲末":clock(to)) : "";
+    const range=known?clock(start)+" – "+clock(end):"实际范围未记录";
+    const whole=known&&start===0&&seconds(duration)>0&&end>=duration;
+    const kind=preview?"局部快照":!known?"修订输出":whole?"整曲":"修订片段";
+    const width=item.width??settings.width,height=item.height??settings.height,fps=item.fps??settings.fps;
+    const dimensions=width&&height?width+" × "+height:"尺寸未知";
+    const modeId=item.mode??settings.mode;
+    const mode=modeId==="analysis"?"分析版":modeId==="presentation"?"展示版":"模式未记录";
+    const origin=preview?"冻结草稿 · 基于 "+(item.revision||"未记录修订"):"修订 "+(item.revision||"未记录");
+    const driver=item.source_system||settings.source_system||"未记录";
+    const option=[kind,range,dimensions,item.revision||"—",driver,item.id].join(" · ");
+    const format=mode+" · "+dimensions+(fps?" / "+fps+" FPS":"")+(item.approximate===true?" · 非标准参数，近似画面":"");
+    const check=item.media_check;
+    const decoded=item.status==="succeeded"&&check?.method==="ffmpeg-full-decode"&&
+      Number.isInteger(item.frames)&&item.frames>0&&check.frames===item.frames&&check.audio_samples>0&&
+      width>0&&height>0&&fps>0&&check.width===width&&check.height===height&&check.fps===fps;
+    return {preview,kind,range,option,format,origin,driver,requested:requested===range?"":requested,
+      verification:decoded?item.frames+" 帧及音轨已完整解码核验":""};
+  }
   async function prepareSwitch(choice,actions){
     if(choice==='cancel')return false;
     if(!['save','keep'].includes(choice))throw new Error('未知的草稿切换选项');
@@ -141,5 +167,5 @@
       throw new Error('无法保存本地草稿，已阻止切换。请保存为正式修订，或修复浏览器存储后重试。');
     return true;
   }
-  return {writeDraft,draftCopies,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createJobUpdates,createProjectRequestQueue,createMediaSeeks,outputDownloads,prepareSwitch};
+  return {writeDraft,draftCopies,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createJobUpdates,createProjectRequestQueue,createMediaSeeks,outputDownloads,describeOutput,prepareSwitch};
 });

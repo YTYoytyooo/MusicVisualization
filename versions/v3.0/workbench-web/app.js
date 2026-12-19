@@ -911,20 +911,35 @@
     adjustmentStatus();
     updateMotionStatus();
   }
+  function outputDetails(item) {
+    return StudioWorkbenchState.describeOutput(item,state.data.project.duration,clock);
+  }
   function updateVideoLabel() {
-    const r = state.selectedRender;
-    if(r?.kind==="preview"){
-      $("video-version").textContent="正在显示局部快照："+(r.snapshot_id||r.id)+
-        " · 基于 "+r.revision+" 的冻结草稿 · 不是正式修订输出"+
-        " · 驱动 "+(r.source_system||r.settings?.source_system||"见输出记录")+
-        (dirty()||pending()?" ｜ 当前草稿可能与此快照不同":"");
+    const r=state.selectedRender, label=$("video-version");
+    if (!r) {
+      label.textContent="选择已生成的视频即可播放。";
       return;
     }
-    $("video-version").textContent = r
-      ? "正在显示正式视频：" + r.id + " · 修订 " + r.revision +
-        " · 驱动 "+(r.source_system||r.settings?.source_system||"见输出记录")+
-        (dirty() || pending() ? "　｜　数值已变化，此视频尚未更新" : r.revision !== revisionId() ? "　｜　与当前查看的修订不同" : "")
-      : "尚无视频。曲线修改不会自动生成视频。";
+    const info=outputDetails(r), notes=[];
+    if(info.preview) notes.push("冻结草稿不属于正式修订输出");
+    if(dirty()||pending()) notes.push(info.preview?"当前草稿可能与此快照不同":"数值已变化，此视频尚未更新");
+    if(r.revision!==revisionId()) notes.push("与当前查看的修订不同");
+    if(info.driver!==state.sourceSystem) notes.push("请核对视频驱动与当前模型");
+    label.textContent=info.origin+" · 驱动 "+info.driver+" · "+(r.snapshot_id||r.id);
+    if(notes.length)label.append(node("strong",notes.join("。"),"output-warning"));
+  }
+  function showOutputInfo() {
+    const r=state.selectedRender, summary=$("video-details"), source=$("download-source");
+    summary.replaceChildren();
+    summary.hidden=!r;
+    source.hidden=!r;
+    if(!r)return;
+    const info=outputDetails(r);
+    summary.append(node("strong",info.kind+" · "+info.range),node("span",info.format));
+    if(info.requested)summary.append(node("span","请求区间 "+info.requested));
+    if(info.verification)summary.append(node("span",info.verification,"verified-output"));
+    source.textContent="所选视频与配套文件 · "+info.kind+" · "+info.range+" · "+info.origin+
+      " · 驱动 "+info.driver+" · "+r.id;
   }
   async function refreshProjects() {
     const result = await api("/api/bootstrap");
@@ -1227,13 +1242,13 @@
   function renderOutputs(preservePosition = false) {
     const select = $("render-select");
     const completed = (state.data.renders || []).filter(r =>
-      r.video_url && ["success", "succeeded", "completed", "complete", "done"].includes(String(r.status).toLowerCase()));
+      safeMediaUrl(r.video_url) && ["success", "succeeded", "completed", "complete", "done"].includes(String(r.status).toLowerCase()));
     $("video-panel").hidden=!completed.length;
     $("video-empty").hidden=Boolean(completed.length);
     select.replaceChildren(node("option", completed.length ? "选择生成结果" : "尚无生成视频"));
     select.firstChild.value = "";
     for (const r of completed) {
-      const o = node("option", (r.kind==="preview"?"局部快照 · ":"正式输出 · ")+r.id + " · " + r.revision+" · "+(r.source_system||"历史驱动"));
+      const o = node("option",outputDetails(r).option);
       o.value = r.id;
       select.append(o);
     }
@@ -1250,23 +1265,34 @@
     const references=$("compare-render");
     references.replaceChildren(node("option","选择已有原版 / 参考视频"));references.firstChild.value="";
     for(const render of completed) {
-      const option=node("option",render.id+" · "+render.revision+(render.kind==="preview"?" · 快照":""));
+      const option=node("option",outputDetails(render).option);
       option.value=render.id;references.append(option);
     }
     references.value=state.compare?.id||"";
-    const history=$("output-history");history.replaceChildren();
+    const history=$("output-history"),playable=new Set(completed);
+    history.replaceChildren();
     if(!state.data.renders?.length)history.append(node("p","尚未生成视频。每次生成会固定其模型、修订和制作配置。","muted"));
     for(const output of [...(state.data.renders||[])].reverse()){
-      const item=node("div",undefined,"output-row"),settings=output.settings||{};
-      item.append(node("strong",output.id+" · "+(output.revision||"草稿")),node("span",
-        (output.source_system||settings.source_system||"历史驱动")+" · "+(statusLabels[output.status]||output.status||"状态未知")));
-      const start=output.actual_start??output.start??settings.start??0,end=output.actual_end??output.end??settings.end;
-      item.append(node("small",(output.created_at||output.created_utc||"")+" · "+clock(start)+" — "+(end==null?"曲末":clock(end))+
-        " · "+(output.width||settings.width||"—")+" × "+(output.height||settings.height||"—")+" / "+(output.fps||settings.fps||"—")+" FPS"));
-      if(output.status==="succeeded"&&output.media_check?.method==="ffmpeg-full-decode"&&
-        output.media_check.frames===output.frames&&output.media_check.audio_samples>0)
-        item.append(node("small",output.frames+" 帧及音轨已完整解码核验"));
-      if(output.video_url){const button=node("button","打开画面","quiet");button.onclick=()=>{select.value=output.id;selectRender(output.id);};item.append(button);}
+      const item=node("div",undefined,"output-row"),info=outputDetails(output);
+      item.append(node("strong",info.kind+" · "+info.range),node("span",info.format),
+        node("span",statusLabels[output.status]||output.status||"状态未知"));
+      const stamp=output.created_at||output.created_utc, created=Date.parse(stamp);
+      const local=Number.isFinite(created)&&/(?:Z|[+-]\d\d:\d\d)$/.test(stamp)
+        ? new Date(created).toLocaleString("zh-CN",{hour12:false}) : stamp;
+      item.append(node("small",[info.origin,"驱动 "+info.driver,output.id,local,
+        info.requested?"请求区间 "+info.requested:null].filter(Boolean).join(" · ")));
+      if(info.verification)item.append(node("small",info.verification,"verified-output"));
+      if(playable.has(output)){
+        const button=node("button","打开画面","quiet");
+        button.setAttribute("aria-label","打开画面 · "+info.option);
+        button.onclick=()=>{
+          select.value=output.id;
+          if(state.selectedRender?.id!==output.id)selectRender(output.id);
+          $("video-panel").focus({preventScroll:true});
+          $("video-panel").scrollIntoView({block:"start"});
+        };
+        item.append(button);
+      }
       if(output.error)item.append(node("small",String(output.error),"danger"));history.append(item);
     }
   }
@@ -1291,21 +1317,23 @@
   }
   function renderDownloadLinks() {
     const r=state.selectedRender;
+    showOutputInfo();
     const links = $("download-links");
     links.replaceChildren();
+    $("download-raw").replaceChildren();
     const downloads=StudioWorkbenchState.outputDownloads(state.data.systems,state.sourceSystem,r);
     if(r&&(r.motion_engine||r.motion?.engine)==="flow-v1"){
       const prefix="/media/"+urlId(projectId())+"/renders/"+urlId(r.id)+"/";
       downloads.push(["下载运动计划 CSV",r.motion_csv_url||prefix+"motion_plan.csv"],
         ["下载运动计划 JSON",r.motion_json_url||prefix+"motion_plan.json"]);
     }
-    for (const [label, value] of downloads) {
+    for (const [index,[label, value]] of downloads.entries()) {
       const href = safeMediaUrl(value);
       if (href) {
         const a = node("a", label);
         a.href = href;
         a.setAttribute("download", "");
-        links.append(a);
+        (index===0?$("download-raw"):links).append(a);
       }
     }
   }

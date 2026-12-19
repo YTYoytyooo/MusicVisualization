@@ -69,8 +69,9 @@
               <span id="video-empty" class="hint">保存修订后可生成视频</span>
             </div>
           </section>
-          <section id="video-panel" class="card media-card" hidden>
+          <section id="video-panel" class="card media-card" tabindex="-1" aria-label="已生成视频" hidden>
             <div class="section-heading"><h2>视频预览</h2><select id="render-select" aria-label="选择已生成的视频"><option value="">尚无生成视频</option></select></div>
+            <div id="video-details" class="output-details" hidden></div>
             <div id="video-stage" class="video-stage" hidden><video id="video" controls preload="metadata" hidden></video></div>
             <p id="video-version" class="video-version">没有已生成视频</p>
             <div class="comparison-controls"><label class="check-label"><input id="compare-enabled" type="checkbox">与已有原版 / 参考视频同步对比</label><select id="compare-render" aria-label="选择原版参考视频"><option value="">选择已有参考视频</option></select></div>
@@ -142,8 +143,11 @@
               <label>帧率<select id="render-fps"><option value="30">30 FPS · 标准</option><option value="24">24 FPS</option><option value="60">60 FPS · 更高资源需求</option></select></label>
               <div class="field-row"><label>开始（秒）<input name="start" type="number" value="0" min="0" step="0.1" required></label><label>结束（秒）<input name="end" type="number" min="0" step="0.1" placeholder="留空至结尾"></label></div>
               <button type="submit" class="secondary full">生成当前已保存版本</button>
-              <p class="hint">片段生成会恢复兼容状态或推进前段状态；低分辨率草稿标记为近似预览。正式输出锁定所选修订和驱动模型。</p>
-            </form><div id="download-links" class="download-links"></div>
+              <p class="hint">片段按完整帧对齐。标准画面为 1280 × 720、30 FPS，其他尺寸或帧率的画面可能有差异。生成时锁定当前修订和驱动模型。</p>
+            </form>
+            <div id="download-raw" class="download-links"></div>
+            <p id="download-source" class="hint" hidden></p>
+            <div id="download-links" class="download-links"></div>
           </section>
         </aside>
       </div>
