@@ -18,7 +18,10 @@
   const INTEGERS = new Set(['particle_count', 'trail_length']);
   const CURVES = ['linear', 'smoothstep', 'smootherstep'];
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
-  const mod = (x, divisor) => ((x % divisor) + divisor) % divisor;
+  const mod = (x, divisor) => {
+    const r = x % divisor;
+    return r < 0 ? r + divisor : r === 0 ? 0 : r;
+  };
   function number(value, name) {
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${name} 必须是有限数值`);
     return value;
@@ -350,12 +353,17 @@
     });
   }
   function visualAt(plan, times) {
+    // The renderer locates keyframes on the native clock, then interpolates
+    // in seconds. Doing the subtraction before conversion can flip rounding
+    // of a half-integer particle count or trail length by one.
+    const seconds = plan.times_us.map(t => t / 1e6);
     return times.map(t => {
       if (plan.states.length === 1) return FIELDS.map(k => plan.states[0][k]);
       let low = 0, high = plan.times_us.length;
       while (low < high) { const middle = (low + high) >> 1; if (plan.times_us[middle] <= t) low = middle + 1; else high = middle; }
       const i = clamp(low - 1, 0, plan.states.length - 2), a = plan.states[i], b = plan.states[i + 1];
-      const alpha = clamp((t - plan.times_us[i]) / (plan.times_us[i + 1] - plan.times_us[i]), 0, 1);
+      const span = seconds[i + 1] - seconds[i];
+      const alpha = span > 0 ? clamp((t / 1e6 - seconds[i]) / span, 0, 1) : 0;
       return FIELDS.map(field => {
         if (field === 'hue_base') return mod(a[field] + alpha * (mod(b[field] - a[field] + 180, 360) - 180), 360);
         const value = a[field] + alpha * (b[field] - a[field]);
@@ -374,7 +382,7 @@
     }
     return [];
   }
-  function visualCheckTimes(plan, edits, durationUs) {
+  function visualCheckTimes(plan, edits, durationUs, integerRanges = null) {
     const points = new Set([0, durationUs]);
     const near = value => {
       for (const t of [Math.floor(value) - 1, Math.floor(value), Math.ceil(value), Math.ceil(value) + 1])
@@ -384,9 +392,12 @@
     for (let i = 0; i + 1 < plan.states.length; ++i) {
       const a = plan.states[i], b = plan.states[i + 1], left = plan.times_us[i], right = plan.times_us[i + 1];
       // Python rounds these two baseline fields BEFORE applying an edit.
-      for (const field of INTEGERS) if (a[field] !== b[field])
+      for (const field of INTEGERS) {
+        if (a[field] === b[field]) continue;
+        if (integerRanges && !integerRanges.get(field)?.some(([lo,hi]) => lo <= right && hi >= left)) continue;
         for (let value = Math.min(a[field], b[field]) + .5; value < Math.max(a[field], b[field]); value += 1)
           near(left + (value - a[field]) / (b[field] - a[field]) * (right - left));
+      }
       for (const e of edits) {
         if (!e.enabled || e.layer !== 'visual' || e.operation !== 'interval_offset' || !e.value ||
             e.field === 'hue_base' || INTEGERS.has(e.field)) continue;
@@ -407,8 +418,20 @@
   function visualPreview(plan, durationUs, originalEdits) {
     integer(durationUs, 'duration_us', 1); validatePlan(plan, durationUs);
     const edits = validateEdits(originalEdits, durationUs);
-    const checks = visualCheckTimes(plan, edits, durationUs);
-    applyEdits(visualAt(plan, checks), checks, edits, 'visual', FIELDS);
+    // A validated target blends between two bounded values. Only an offset
+    // can leave those bounds. Probe every affected rounding discontinuity
+    // and interior extremum, independently of the plot's sample density.
+    const offsets = edits.filter(e => e.enabled && e.layer === 'visual' &&
+      e.operation === 'interval_offset' && e.value !== 0 && e.field !== 'hue_base');
+    if (offsets.length) {
+      const ranges = new Map();
+      for (const e of offsets) if (INTEGERS.has(e.field)) {
+        if (!ranges.has(e.field)) ranges.set(e.field, []);
+        ranges.get(e.field).push(support(e));
+      }
+      const checks = visualCheckTimes(plan, offsets, durationUs, ranges);
+      applyEdits(visualAt(plan, checks), checks, offsets, 'visual', FIELDS);
+    }
     const points = new Set(sourcePoints(0, 1, durationUs, edits, true));
     for (const t of plan.times_us) { points.add(t); points.add(Math.max(0, t - 1)); }
     const timesUs = [...points].sort((a, b) => a - b), baseline = visualAt(plan, timesUs);
