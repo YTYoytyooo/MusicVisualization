@@ -125,7 +125,10 @@ class ServerJobTests(unittest.TestCase):
         code, result, _=self.request(route,{'base_revision':base,'edits':[],'source_system':'v2'})
         self.assertEqual(code,201,result)
         self.assertEqual(store.load_revision(self.project)['source_system'],'v2')
-        self.assertEqual(self.request(route,{'base_revision':base,'edits':[]})[0],400)
+        code, conflict, _ = self.request(route,{'base_revision':base,'edits':[]})
+        self.assertEqual(code, 400)
+        self.assertEqual(conflict['code'], 'revision_conflict')
+        self.assertEqual(store.load_revision(self.project)['id'],result['id'])
         self.assertEqual(store.load_revision(self.project,base)['source_system'],'b01')
 
     def test_head_range_and_request_authority(self):

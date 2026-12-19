@@ -13,7 +13,7 @@
     confirmPromise: null, confirmEpoch: 0, requestSeq: 0, txCounter: 0, localFrame: null,
     debounceTimer: null, confirmedPreview: null, visualPlan: null, visualPreview: null,
     planSignature: null, planJob: null, planRequest: false, planSeq: 0,
-    draftSession:0, releaseDraft:null,
+    draftSession:0, releaseDraft:null, saveRecovery:null,
     candidatePlans: new Map(), pageId: crypto.randomUUID(), temporaryConsumers: new Set(),consumerSeq:0,
     smoothing: {enabled:false,window_seconds:.5}, savedSmoothing: {enabled:false,window_seconds:.5},
     viewport: {start:0,end:null}, axisLocked:false, axisCache:{}, showAB:false, submittingRender:false,
@@ -670,7 +670,9 @@
       catch { throw new Error("本地服务返回了无法识别的响应（" + response.status + "）。请检查服务日志。"); }
       if (!response.ok) {
         const msg = result.error || result.detail || result.message || ("请求失败（" + response.status + "）");
-        throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+        const error=new Error(typeof msg==="string"?msg:JSON.stringify(msg));
+        error.code=result.code;
+        throw error;
       }
       return result;
     });
@@ -934,6 +936,7 @@
     $("other-drafts").disabled=blocked||changed||pending();
     $("save-revision").disabled = (!changed && !historical && !pending()) || blocked || Boolean(state.tx?.error||state.motionTx?.error);
     $("save-revision").textContent = pending() ? "确认当前调整并保存" : historical ? "以此草稿恢复为新版本" : "保存为新修订";
+    updateSaveRecovery(blocked);
     updateOutputRange();
     $("edit-form").querySelector("button").disabled = blocked;
     $("edit-form").querySelectorAll("input,select,textarea").forEach(control => { control.disabled = blocked||Boolean(state.motionTx?.changed||state.motionFinal); });
@@ -1107,20 +1110,90 @@
     return choice==="accept"&&!state.loading&&!state.busy&&state.loadSerial===serial&&
       projectId()===id&&revisionId()===revision&&state.sourceSystem===driver;
   }
-  async function saveCurrentRevision(){
+  function draftSignature(){
+    return JSON.stringify([state.edits,state.motion,state.smoothing,state.sourceSystem]);
+  }
+  function updateSaveRecovery(blocked){
+    const saved=state.saveRecovery;
+    $("save-recovery").hidden=!saved;
+    if(!saved)return;
+    const same=saved.signature===draftSignature()&&!pending();
+    const keep=Boolean((!same||!saved.key)&&(dirty()||pending()));
+    const status=saved.revision?
+      "已保存 "+saved.revision+"，但读取失败。当前仍显示 "+revisionId()+"。":
+      "另一页面已保存新版。当前仍显示 "+revisionId()+"，本次提交没有覆盖它。";
+    const label=keep?"保留草稿并查看"+(saved.revision?"已存版本":"最新版"):
+      saved.revision?"重新读取 "+saved.revision:"查看最新修订";
+    $("save-recovery-message").textContent=status+(keep?
+      "将先保留当前修改。可从对应修订恢复草稿，不会自动合并。":"重新读取不会再次提交。");
+    $("recover-save").textContent=label;
+    $("recover-save").disabled=blocked||Boolean(state.drag);
+    $("save-revision").textContent=keep?"先处理上方保存提示":label;
+    $("save-revision").disabled=blocked||keep;
+    if(!keep&&saved.revision)$("draft-state").textContent="已保存 "+saved.revision+" · 待读取";
+    $("source-system").disabled=true;
+  }
+  async function readSavedRevision(saved){
+    const matched=saved.key&&saved.signature===draftSignature();
+    try{
+      await loadProject(saved.id,saved.revision);
+    }catch(error){
+      state.saveRecovery=saved;
+      if(saved.revision)throw new Error("已保存 "+saved.revision+"，读取失败。"+error.message);
+      throw error;
+    }
+    if(matched){
+      try{
+        if(localStorage.getItem(saved.key)===saved.copy)localStorage.removeItem(saved.key);
+      }catch{ /* Retain a safety copy if storage is unavailable. */ }
+      offerSavedDraft();
+    }
+  }
+  async function retrySaveRead(){
+    const saved=state.saveRecovery;
+    if(!saved||state.busy||state.loading||state.drag||projectId()!==saved.id)return;
     await finishPending();
+    if(saved!==state.saveRecovery||state.busy||state.loading)return;
+    if(dirty()&&(!saved.key||saved.signature!==draftSignature())&&!persistDraft())
+      throw new Error("无法保留本地草稿，未切换修订。请检查浏览器存储。");
+    state.busy=true;updateDraft();
+    try{
+      await readSavedRevision(saved);
+      notice("已读取 "+revisionId()+"。请核对作品和草稿。");
+    }finally{state.busy=false;updateDraft();}
+  }
+  async function submitRevision(body,consumeDraft){
+    const saved={id:projectId(),signature:draftSignature(),key:consumeDraft?ownDraftKey():null};
+    if(saved.key){
+      try{saved.copy=localStorage.getItem(saved.key);}catch{ /* Saving works without storage. */ }
+    }
+    let result;
+    try{result=await api(projectRoute()+"/revisions",body);}
+    catch(error){
+      if(error.code==="revision_conflict")state.saveRecovery={id:saved.id};
+      throw error;
+    }
+    saved.revision=result.id||result.revision?.id;
+    if(!saved.revision)throw new Error("未收到新修订编号，请先查看最新修订。");
+    await readSavedRevision(saved);
+  }
+  async function saveCurrentRevision(){
+    if(state.saveRecovery||state.loading||state.busy)return;
+    await finishPending();
+    if(state.saveRecovery||state.loading||state.busy)return;
     if(!dirty()&&revisionId()===state.data.project.current_revision)return;
     state.busy=true;updateDraft();
     try{
-      const key=ownDraftKey(),id=projectId();
-      const result=await api(projectRoute()+"/revisions",{base_revision:state.data.project.current_revision,edits:clone(state.edits)});
-      try{localStorage.removeItem(key);}catch{}
-      await loadProject(id,result.id||result.revision?.id);
+      await submitRevision({base_revision:state.data.project.current_revision,edits:clone(state.edits)},true);
       notice("已保存新修订，驱动模型及全部制作配置已锁定。");
     }finally{state.busy=false;updateDraft();}
   }
   async function guardSwitch(){
     if(!state.data||(!dirty()&&!pending()))return true;
+    if(state.saveRecovery){
+      if(!await confirmAction("保留草稿后切换","将保留当前修改，切换时不会再次提交。","保留并切换"))return false;
+      return StudioWorkbenchState.prepareSwitch("keep",{finishPending,persistDraft});
+    }
     const choice=await dialogChoice("switch-dialog",revisionId()===state.data.project.current_revision?
       "先处理草稿，再切换项目或修订。":
       "你正在编辑历史修订 "+revisionId()+"。保存会创建新的当前版本。原有版本全部保留，"+
@@ -1130,7 +1203,7 @@
   }
   async function switchDriver(next){
     $("source-system").value=state.sourceSystem;
-    if(!state.data||next===state.sourceSystem||state.loading||state.busy)return;
+    if(!state.data||next===state.sourceSystem||state.loading||state.busy||state.saveRecovery)return;
     if(!await guardSwitch())return;
     const choice=await dialogChoice("driver-dialog");if(choice==="cancel")return;
     await finishPending();
@@ -1159,9 +1232,8 @@
         }
       }
       await api(projectRoute()+"/preview",{base_revision:revisionId(),edits,smoothing,motion,source_system:next});
-      const result=await api(projectRoute()+"/revisions",{base_revision:state.data.project.current_revision,
-        edits,smoothing,motion,source_system:next});
-      await loadProject(projectId(),result.id||result.revision?.id);
+      await submitRevision({base_revision:state.data.project.current_revision,
+        edits,smoothing,motion,source_system:next},false);
       notice("驱动已从 "+previous+" 切换为 "+next+"，已创建新修订。原模型结果和历史保留。");
     }finally{state.busy=false;renderSystemControls();updateDraft();}
   }
@@ -1208,6 +1280,9 @@
     try {
       const data = await api("/api/projects/" + urlId(id) + (revision ? "?revision=" + urlId(revision) : ""));
       if (serial !== state.loadSerial) return;
+      if(data?.project?.id!==id||!data.revision?.id||(revision&&data.revision.id!==revision))
+        throw new Error("服务返回的项目或修订编号不符，保留当前内容。");
+      state.saveRecovery=null;
       releaseDraftLock();
       state.draftSession++;
       draftStorageWarning();
@@ -2661,6 +2736,7 @@
     notice("已恢复所选修订。原始预测与已保存修订未改动；可撤销恢复已确认的草稿。");
   });
   $("save-revision").onclick = run(async () => {
+    if(state.saveRecovery)return retrySaveRead();
     if (!state.data || state.loading || state.busy ||
         (!dirty() && !pending() && revisionId() === state.data.project.current_revision)) return;
     if (revisionId() !== state.data.project.current_revision &&
@@ -2668,6 +2744,7 @@
           "原有版本全部保留，"+state.data.project.current_revision+" 中的其他修改不会自动合并。", "保存新修订")) return;
     await saveCurrentRevision();
   });
+  $("recover-save").onclick=run(retrySaveRead);
   $("render-form").onsubmit = run(async event => {
     if (!state.data || state.loading || state.busy || state.submittingRender) return;
     if (dirty() || pending()) throw new Error("请先确认调整并保存草稿，再生成该修订的视频。");

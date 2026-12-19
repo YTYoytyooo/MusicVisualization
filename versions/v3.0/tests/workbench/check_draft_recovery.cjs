@@ -29,7 +29,7 @@ function harness(values=new Map(),pageId="a",locks=null){
   const c={state,StudioWorkbenchState:S,localStorage:storage,$:get,node,clone:plain,Date,JSON,HISTORY_LIMIT:50,
     crypto:{randomUUID:()=>"recovery-test"},defaultMotion:()=>({engine:"legacy",sensitivity:1,min_hold_seconds:6,transition_seconds:2,overrides:[]}),
     notice:(text,error=false)=>{notices.push({text,error});get("notice").replaceChildren(node("span",text));},
-    candidatePlanFor:async()=>null,api:async(route,body)=>{requests.push({route,body:plain(body),motion:plain(state.motion),smoothing:plain(state.smoothing)});return {};},
+    candidatePlanFor:async()=>null,api:async(route,body)=>{requests.push({route,body:plain(body),motion:plain(state.motion),smoothing:plain(state.smoothing)});return route.endsWith("/revisions")?{id:"r000002"}:{};},
     localEmotion:edits=>({edits:plain(edits)}),emotionSignature:edits=>JSON.stringify(edits),scheduleMotionPlan:()=>{},adoptMotionPlan:()=>{},
     adoptVisualPlan:()=>{},invalidateVisualPlan:()=>{},updateDraft:()=>{},renderEdits:()=>{},renderMotionEdits:()=>{},fillMotionForm:()=>{},drawTimeline:()=>{},
     cancelEditing:()=>{state.editingId=null;},finishPending:async()=>{},loadProject:async()=>{},
@@ -38,7 +38,8 @@ function harness(values=new Map(),pageId="a",locks=null){
   vm.createContext(c);
   vm.runInContext(["dirty","projectId","revisionId","urlId","projectRoute","draftKey","pending"].map(declaration).join("\n")+"\n"+
     ["transactionContext","pushHistory","run","ownDraftKey","releaseDraftLock","draftStorageWarning",
-      "persistDraft","draftDescription","offerOtherDrafts","offerSavedDraft","applyDraft","startConfirmationWorker","saveCurrentRevision"].map(fn).join("\n")+
+      "persistDraft","draftDescription","offerOtherDrafts","offerSavedDraft","applyDraft","startConfirmationWorker",
+      "draftSignature","submitRevision","readSavedRevision","retrySaveRead","saveCurrentRevision"].map(fn).join("\n")+
     "\nthis.getDraftKey=()=>draftKey(projectId(),revisionId());",c);
   const unload=source.match(/  window\.addEventListener\("beforeunload", event => \{[\s\S]*?\n  \}\);/);assert.ok(unload);vm.runInContext(unload[0],c);
   const payload=()=>({project_id:"p",base_revision:"r",source_system:"b01",analysis_id:"a",edits:[{...plain(saved[0]),value:.47}],
@@ -181,6 +182,50 @@ function acceptedState(h){
     assert.equal(values.has(first),false);assert.equal(values.get(second),other);
     b.state.draftSession++;
     assert.notEqual(edit(b,-.65),second);assert.equal(values.get(second),other);
+  });
+  await test("saved on disk and failed read retries the exact GET, never resubmits",async()=>{
+    const h=harness(),key=edit(h,.23),before=h.values.get(key),reads=[];
+    h.c.loadProject=async(...args)=>{reads.push(args);throw Error("offline");};
+    await assert.rejects(h.c.saveCurrentRevision(),/r000002/);
+    await h.c.saveCurrentRevision();
+    assert.equal(h.requests.length,1);assert.equal(h.values.get(key),before);
+    await assert.rejects(h.c.retrySaveRead(),/r000002/);
+    h.c.loadProject=async(...args)=>{reads.push(args);h.state.saveRecovery=null;};
+    await h.c.retrySaveRead();
+    assert.equal(h.requests.length,1);assert.equal(h.values.has(key),false);
+    assert.deepEqual(reads,Array(3).fill(["p","r000002"]));
+  });
+  await test("a matching draft value is consumed only after reading; newer copies survive",async()=>{
+    const h=harness(),key=edit(h,.25);
+    h.c.loadProject=async()=>{assert(h.values.has(key));h.values.set(key,"newer");};
+    await h.c.saveCurrentRevision();assert.equal(h.values.get(key),"newer");
+  });
+  await test("edits after a failed read survive; quota blocks navigation, not the local edit",async()=>{
+    const h=harness(),key=edit(h,.55);
+    let reads=0;
+    h.c.loadProject=async()=>{if(++reads===1)throw Error("offline");};
+    await assert.rejects(h.c.saveCurrentRevision(),/读取失败/);
+    edit(h,.48);const write=h.storage.setItem;h.storage.setItem=()=>{throw Error("quota exceeded");};
+    await assert.rejects(h.c.retrySaveRead(),/无法保留/);
+    assert.equal(reads,1);assert.equal(h.state.edits[0].value,.48);
+    h.storage.setItem=write;await h.c.retrySaveRead();
+    assert.equal(JSON.parse(h.values.get(key)).edits[0].value,.48);
+    assert.equal(reads,2);assert.equal(h.requests.length,1);
+  });
+  await test("stale writes preserve the draft and read the head only after explicit retry",async()=>{
+    const h=harness(),key=edit(h,.31),reads=[];
+    h.c.api=async()=>{throw Object.assign(Error("stale"),{code:"revision_conflict"});};
+    h.c.loadProject=async(...args)=>reads.push(args);
+    await assert.rejects(h.c.saveCurrentRevision(),/stale/);
+    assert.equal(reads.length,0);
+    await h.c.retrySaveRead();
+    assert.deepEqual(reads,[["p",undefined]]);assert(h.values.has(key));
+  });
+  await test("ordinary save refusal has no successful save receipt",async()=>{
+    const h=harness(),key=edit(h,.31);
+    h.c.api=async()=>{throw Error("offline");};
+    await assert.rejects(h.c.saveCurrentRevision(),/offline/);
+    assert(!h.state.saveRecovery);assert(h.values.has(key));
   });
   await test("recovery copies a live draft, refuses to discard it, and leaves the original editable",async()=>{
     const values=new Map(),locks=editorLocks(),a=harness(values,"a",locks),b=harness(values,"b",locks);

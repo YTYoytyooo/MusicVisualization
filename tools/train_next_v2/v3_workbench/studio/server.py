@@ -6,7 +6,7 @@ from pathlib import Path
 import secrets
 from urllib.parse import urlparse, parse_qs, unquote
 from .store import (ROOT, DEFAULT_PROJECTS, list_projects, load_project, load_revision,
-                    read_json, resolve_project, save_revision, project_lock)
+                    read_json, resolve_project, save_revision, project_lock, RevisionConflict)
 from .pipeline import (RENDER_FIELDS, timeline_payload, validate_render_options, validate_preview,
                        cached_visual_plan, planning_key)
 from .jobs import JobManager, JobRecordsUnavailable, validate_consumer, validate_consumer_seq
@@ -389,6 +389,8 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                     self.json_response({'error': 'Not found'}, 404)
             except JobRecordsUnavailable as exc:
                 self.json_response({'error': str(exc)}, 503)
+            except RevisionConflict as exc:
+                self.json_response({'error': str(exc), 'code': 'revision_conflict'}, 400)
             except (ValueError, KeyError, TypeError) as exc:
                 self.json_response({'error': str(exc)}, 400)
             except FileNotFoundError as exc:

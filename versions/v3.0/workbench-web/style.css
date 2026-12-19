@@ -53,6 +53,9 @@ canvas#timeline{touch-action:none}
 #other-drafts select{flex:1 1 230px;min-width:0;max-width:100%;text-overflow:ellipsis}
 #other-drafts small{flex-basis:100%;font-size:12px;line-height:1.5}
 .draft-warning{color:#ffdcbe;border-color:#89603d;background:#37291e}
+#save-recovery{display:flex;gap:12px;align-items:center;flex-wrap:wrap;line-height:1.65}
+#save-recovery-message{flex:1 1 230px;overflow-wrap:anywhere}
+#recover-save{color:var(--text);border-color:#89603d;min-height:36px}
 #draft-recovery{min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 #draft-recovery select{flex:1 1 270px;min-width:0;max-width:100%;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 #draft-recovery small{flex-basis:100%;line-height:1.6;font-size:12px}

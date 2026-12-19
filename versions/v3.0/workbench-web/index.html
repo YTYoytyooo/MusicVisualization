@@ -44,6 +44,10 @@
       <nav class="workflow" aria-label="工作流程"><span><b>01</b> 导入音乐</span><span><b>02</b> 分析与规划</span><span><b>03</b> 调整数值</span><span><b>04</b> 预览与导出</span></nav>
       <section class="project-header"><div><h1 id="project-title">选择或建立一个音乐项目</h1><p id="project-meta" class="muted">在「项目与导入」中选择音乐，或打开已有项目。分析完成后即可在时间线上编辑。</p></div><div class="revision-controls"><label>查看修订<select id="revision-select" disabled></select></label><span id="draft-state" class="badge">尚未选择项目</span></div></section>
       <div id="draft-storage-warning" class="draft-warning" role="alert" hidden></div>
+      <div id="save-recovery" class="draft-warning" hidden>
+        <span id="save-recovery-message" role="status"></span>
+        <button id="recover-save" class="quiet">重新读取修订</button>
+      </div>
       <fieldset id="draft-recovery" aria-label="本地草稿恢复" hidden></fieldset>
       <fieldset id="other-drafts" aria-label="其他修订中的本地草稿" hidden></fieldset>
       <section class="card model-controls">
