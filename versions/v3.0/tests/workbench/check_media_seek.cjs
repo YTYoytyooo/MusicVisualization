@@ -50,7 +50,7 @@ function harness(offset=0, duration=1) {
     cancelAnimationFrame:key=>frames.delete(key),
     drawPosition:()=>positions.push(state.time),
     drawTimeline:()=>assert.fail("a media tick should not redraw the charts"),
-    notice:()=>{}, Number, Math};
+    updateTransport:()=>{},notice:()=>{}, Number, Math};
   vm.createContext(context);
   const events = source.slice(source.indexOf('  $("audio").addEventListener("timeupdate"'),
     source.indexOf('  window.addEventListener("pagehide"'));

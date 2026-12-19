@@ -57,7 +57,7 @@
       <div id="editor" class="editor disabled" aria-disabled="true" aria-busy="false" inert>
         <nav class="editor-shortcuts" aria-label="工作区快捷跳转"><span>快速定位</span><a href="#timeline-section">情绪曲线</a><a href="#editor-inspector">调整参数</a><a href="#output-controls">保存与输出</a><a href="#jobs-section">任务</a></nav>
         <div class="center-column">
-          <section class="card audio-card" aria-label="原曲与定位">
+          <section class="card audio-card" id="audio-panel" aria-label="原曲与定位">
             <div class="audio-line">
               <span class="audio-label">原曲</span>
               <audio id="audio" aria-label="整首原曲" controls preload="metadata"></audio>
@@ -174,6 +174,14 @@
       <section id="jobs-section" class="card jobs-card" tabindex="-1"><div class="section-heading"><h2>后台任务</h2><div class="jobs-toolbar"><select id="jobs-scope" aria-label="任务项目筛选"><option value="current">当前项目</option><option value="all">所有项目</option></select><button id="jobs-more" class="quiet" hidden>显示更多</button></div></div><p id="jobs-summary" class="hint">默认显示最近 5 项及所有活动任务；本页可见时每 2 秒刷新。</p><p id="jobs-other-active" class="hint" role="status" hidden></p><p id="jobs-warning" class="danger" role="status" hidden></p><div id="jobs-list"><p class="muted">尚无任务。</p></div></section>
       <section class="card jobs-card"><h2>全部输出历史</h2><div id="output-history"><p class="muted">选择项目后显示各修订的输出、范围和状态。</p></div></section>
     </main>
+  </div>
+  <div id="transport-dock" role="group" aria-label="随页播放控制" hidden>
+    <button id="transport-back" class="quiet" aria-label="后退一秒" title="后退一秒（←）">−1s</button>
+    <button id="transport-play" class="primary" aria-keyshortcuts="Space">播放原曲</button>
+    <button id="transport-forward" class="quiet" aria-label="前进一秒" title="前进一秒（→）">+1s</button>
+    <span class="transport-time"><span id="transport-clock">00:00.000</span><span id="transport-total"></span></span>
+    <span class="transport-hint">空格播放或暂停，← → 移动一秒</span>
+    <button id="transport-return" class="quiet" title="返回当前播放器">播放器 ↑</button>
   </div>
   <dialog id="job-log-dialog"><div class="section-heading"><h2>任务日志</h2><button id="close-log" class="quiet">关闭</button></div><pre id="job-log"></pre></dialog>
   <dialog id="switch-dialog"><form method="dialog"><h2>当前作品有未保存修改</h2><p id="switch-message">先处理草稿，再切换项目或修订。</p><div class="dialog-actions"><button value="save" class="primary">保存为新修订并继续</button><button value="keep" class="secondary">保留本地草稿并继续</button><button value="cancel" class="quiet" autofocus>取消切换</button></div></form></dialog>

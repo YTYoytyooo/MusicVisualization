@@ -19,6 +19,7 @@
     viewport: {start:0,end:null}, axisLocked:false, axisCache:{}, showAB:false, submittingRender:false,
     compare:null, comparing:false, syncingMedia:false,jobsExpanded:false,
     mediaSeeks:StudioWorkbenchState.createMediaSeeks(),deferredVideoSeek:false,playback:null,
+    lastPlayer:"audio",aboveEditor:false,
     motion:{engine:"legacy",sensitivity:1,min_hold_seconds:6,transition_seconds:2,overrides:[]},
     savedMotion:{engine:"legacy",sensitivity:1,min_hold_seconds:6,transition_seconds:2,overrides:[]},
     motionPlan:null,motionSignature:null,motionPreview:null,motionSeq:0,motionTimer:null,
@@ -913,6 +914,7 @@
     updateVideoLabel();
     adjustmentStatus();
     updateMotionStatus();
+    updateTransport();
   }
   function outputDetails(item) {
     return StudioWorkbenchState.describeOutput(item,state.data.project.duration,clock);
@@ -1210,6 +1212,8 @@
       updateComparison();
       $("playhead").value = "0";
       $("clock").textContent = clock(0);
+      state.lastPlayer="audio";
+      $("transport-total").textContent=" / "+clock(data.project.duration);
       $("project-title").textContent = data.project.name || id;
       $("project-meta").textContent = clock(data.project.duration) + " · 项目 " + id + " · 原始预测只读";
       const select = $("revision-select");
@@ -1317,6 +1321,7 @@
     const r = state.selectedRender;
     const video = $("video");
     if (state.playback?.media === video) state.playback = null;
+    state.lastPlayer="audio";
     video.pause();
     state.mediaSeeks.clear(video);
     // The first background result can arrive mid-edit. Its start is not
@@ -1392,6 +1397,7 @@
     ref.muted=!active||$("compare-sound").value!=="reference";
     state.comparing=active;
     if(active)syncComparison(main.currentTime+videoOffset(),!main.paused);
+    updateTransport();
   }
   function syncComparison(absolute,play=false) {
     if(!state.comparing||state.syncingMedia)return;
@@ -1673,6 +1679,7 @@
     if (!marker.hidden) marker.style.transform="translateX("+(x*scale)+"px)";
   }
   function drawPosition() {
+    updateTransport();
     for (const track of state.markers.values()) moveMarker(track);
     if (state.preview?.times?.length) readEmotion(state.preview);
     if (state.markers.has("motion-timeline")) readMotion(state.motionPreview);
@@ -1841,6 +1848,7 @@
     return false;
   }
   function drawTimeline() {
+    updateTransport();
     drawMotion();
     drawWaveform();
     drawVisual();
@@ -2238,6 +2246,70 @@
     document.querySelector(".inspector").dataset.tab=tab;
     for(const item of document.querySelectorAll("[data-inspector]"))item.setAttribute("aria-pressed",String(item.dataset.inspector===tab));
   }
+  function transportPlayer(){
+    const video=$("video");
+    if(!video.paused)return video;
+    if(state.lastPlayer==="video"&&state.selectedRender&&$("audio").paused&&!video.error){
+      const range=state.comparing?comparisonRange():renderBounds(state.selectedRender,video);
+      if(range&&state.time>=range.start&&state.time<range.end)return video;
+    }
+    return $("audio");
+  }
+  function updateTransport(){
+    const dock=$("transport-dock");
+    const hidden=!state.data||state.loading||!state.aboveEditor;
+    if(dock.hidden!==hidden){
+      dock.hidden=hidden;
+      document.body.classList.toggle("has-transport",!hidden);
+    }
+    if(hidden)return;
+    const media=transportPlayer(),kind=media===$("audio")?"原曲":state.comparing?"对比":"视频";
+    const label=(media.paused?"播放":"暂停")+kind;
+    if($("transport-play").textContent!==label)$("transport-play").textContent=label;
+    const time=$("clock").textContent;
+    if($("transport-clock").textContent!==time)$("transport-clock").textContent=time;
+  }
+  async function togglePlayback(){
+    if(!state.data||state.loading)return;
+    const media=transportPlayer();
+    if(!media.paused){media.pause();return;}
+    if(media===$("audio")&&state.time>=state.data.project.duration){
+      const loop=$("loop-enabled").checked&&auditionRange();
+      seek(loop?loop.start:0);
+    }
+    const serial=state.loadSerial,src=media.src;
+    if(media.readyState===0)media.currentTime=Math.max(0,state.time-(media===$("video")?videoOffset():0));
+    try {await media.play();}
+    catch(error){
+      if(error.name!=="AbortError"&&serial===state.loadSerial&&src===media.src)
+        throw new Error("无法开始播放，请返回播放器检查媒体。"+error.message);
+    }
+  }
+  $("transport-play").onclick=run(togglePlayback);
+  $("transport-back").onclick=()=>seek(state.time-1);
+  $("transport-forward").onclick=()=>seek(state.time+1);
+  $("transport-return").onclick=()=>{
+    const media=transportPlayer();
+    media.focus({preventScroll:true});
+    media.scrollIntoView({block:"center"});
+  };
+  for(const id of ["audio","video"]){
+    const media=$(id);
+    media.addEventListener("play",()=>{
+      if(!media.paused&&!state.loading)state.lastPlayer=id;
+      updateTransport();
+    });
+    for(const name of ["pause","ended","error"])media.addEventListener(name,updateTransport);
+  }
+  // Only the native player leaving the top of the viewport reveals the dock.
+  // Keep the same media elements and clock and avoid layout reads per frame.
+  function observeTransport(bounds){
+    state.aboveEditor=bounds.bottom<=0&&bounds.height>0;
+    updateTransport();
+  }
+  new IntersectionObserver(entries=>observeTransport(entries[entries.length-1].boundingClientRect)).observe($("audio"));
+  // Jumping from a tall import form straight to the editor may skip intersection.
+  document.addEventListener("scrollend",()=>observeTransport($("audio").getBoundingClientRect()));
   $("refresh-projects").onclick = run(async () => {
     invalidateSources();
     await refreshProjects();
@@ -2796,10 +2868,16 @@
     // IME confirmation/cancellation and keys consumed by a control are not app shortcuts.
     if(event.isComposing||event.defaultPrevented)return;
     if(document.querySelector("dialog[open]"))return;
-    const typing=event.target instanceof Element&&(event.target.closest("input,textarea,select")||event.target.isContentEditable);
-    if(!event.defaultPrevented&&!typing&&!document.querySelector("dialog[open]")&&state.data&&!state.loading&&!state.drag&&
-      !event.ctrlKey&&!event.metaKey&&!event.altKey&&["ArrowLeft","ArrowRight"].includes(event.key)){
-      event.preventDefault();seek(state.time+(event.key==="ArrowLeft"?-1:1));return;
+    const control=event.target instanceof Element&&(event.target.closest("input,textarea,select,button,a,summary,audio,video")||event.target.isContentEditable);
+    if(!control&&state.data&&!state.loading&&!state.drag&&!event.ctrlKey&&!event.metaKey&&!event.altKey){
+      if(["ArrowLeft","ArrowRight"].includes(event.key)){
+        event.preventDefault();seek(state.time+(event.key==="ArrowLeft"?-1:1));return;
+      }
+      if(event.key===" "&&!event.shiftKey){
+        event.preventDefault();
+        if(!event.repeat)run(togglePlayback)();
+        return;
+      }
     }
     if(event.key==="Escape"&&(state.motionTx?.changed||state.motionFrame!==null)&&!state.loading&&!state.busy){
       event.preventDefault();cancelMotion();notice("已取消本次未确认运动调整。");return;
