@@ -292,6 +292,11 @@ class PredictionOverlay:
         if width > 0 and height > 0:
             frame[top:top + height, left:left + width] = cv2.resize(block, (width, height))
 
+    def advance_to(self, time_seconds):
+        """Accumulate trajectory state for a frame outside the output interval."""
+        index, _, _ = self.sample_at(time_seconds)
+        self._advance_history(index)
+
     def draw(self, frame, time_seconds, current_values=None):
         """Draw past samples plus optional exact (valence, arousal) at this frame."""
         index, valence, arousal = self.sample_at(time_seconds)

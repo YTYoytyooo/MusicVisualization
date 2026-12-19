@@ -662,6 +662,27 @@ class VideoRenderer:
                 tipLength=0.3,  # test
             )  # test
 
+    def _advance_particles(self, visual_state, beat_impulse, phase, beat_phase, motion):
+        if motion is None:
+            self.particles.set_count(visual_state.particle_count)
+            self.particles.set_colors(
+                visual_state.hue_base, visual_state.hue_range,
+                visual_state.saturation, visual_state.brightness,
+            )
+            self.particles.update(visual_state, phase, beat_phase, beat_impulse)
+        else:
+            if self.flow_particles is None:
+                from tools.train_next_v2.v3_workbench.motion_renderer import FlowParticleSystem
+                self.flow_particles = FlowParticleSystem(self.W, self.H, rng_seed=self._flow_seed, fps=self.fps)
+            self.flow_particles.update(visual_state, motion, 1. / self.fps, beat_impulse)
+
+    def advance_frame(self, visual_state, beat_impulse, phase, beat_phase, motion=None):
+        """Replay an unwritten frame. Its particles, trails, RNG and HUD still advance."""
+        self._advance_particles(visual_state, beat_impulse, phase, beat_phase, motion)
+        if self.prediction_overlay is not None:
+            self.prediction_overlay.advance_to(self.frame_idx / self.fps)
+        self.frame_idx += 1
+
     def render_frame(
         self,
         visual_state: VisualState,
@@ -682,21 +703,11 @@ class VideoRenderer:
         # 1. 生成背景帧（全黑 canvas 上绘制径向渐变）
         frame = self._render_background(visual_state, phase)
 
+        self._advance_particles(visual_state, beat_impulse, phase, beat_phase, motion)
         if motion is None:
-            # Keep legacy behavior and RNG consumption exactly unchanged.
-            self.particles.set_count(visual_state.particle_count)
-            self.particles.set_colors(
-                visual_state.hue_base, visual_state.hue_range,
-                visual_state.saturation, visual_state.brightness,
-            )
-            self.particles.update(visual_state, phase, beat_phase, beat_impulse)
             self.particles.render_trails(frame, visual_state.trail_length)
             self.particles.render_particles(frame)
         else:
-            from tools.train_next_v2.v3_workbench.motion_renderer import FlowParticleSystem
-            if self.flow_particles is None:
-                self.flow_particles = FlowParticleSystem(self.W, self.H, rng_seed=self._flow_seed, fps=self.fps)
-            self.flow_particles.update(visual_state, motion, 1. / self.fps, beat_impulse)
             self.flow_particles.render(frame)
 
         # 5. 绘制底部波形（最顶层，始终可见）

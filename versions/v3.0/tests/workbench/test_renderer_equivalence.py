@@ -48,6 +48,47 @@ def draw_scalar_flow(system, frame):
 
 
 class RendererEquivalenceTests(unittest.TestCase):
+    def test_unwritten_prefix_matches_full_sequence_and_checkpoint(self):
+        # Raw gaps, a nonuniform clock and crossing a birth/particle count
+        # boundary must give the same state even when no pixels are needed.
+        def make(hud):
+            overlay = None
+            if hud:
+                effective = [dict(valence=.2 * i, arousal=-.1 * i) for i in range(6)]
+                raw = [v.copy() for v in effective]
+                raw[1]["arousal"] = raw[3]["valence"] = np.nan
+                overlay = PredictionOverlay("contract", 3., effective, raw_emotion_states=raw,
+                                            times=[0., .14, .27, .85, 1.2, 2.8])
+            return writer(320, 180, overlay, fps=12)
+
+        def args(i, flow):
+            modes = tuple(MODE_LABELS)
+            control = {"components": [{"mode": modes[i % len(modes)], "weight": 1.}]} if flow else None
+            return {"visual_state": VisualState(particle_count=57 + i, hue_base=i * 7.7),
+                    "phase": i * .013, "beat_phase": (i % 6) / 6, "beat_impulse": float(i % 5 == 0),
+                    "motion": control}
+
+        chunk = np.linspace(-.5, .5, 64)
+        for flow in (False, True):
+            for hud in (False, True):
+                with self.subTest(flow=flow, hud=hud):
+                    full, prefix, restored = make(hud), make(hud), make(hud)
+                    with patch.object(prefix, "_render_background", side_effect=AssertionError("painted")):
+                        for i in range(17):
+                            full.render_frame(audio_chunk=chunk, **args(i, flow))
+                            prefix.advance_frame(**args(i, flow))
+                    expected, snapshot = full.export_state(), prefix.export_state()
+                    self.assertEqual(snapshot["metadata"], expected["metadata"])
+                    for key, values in expected["arrays"].items():
+                        np.testing.assert_array_equal(values, snapshot["arrays"][key], err_msg=key)
+                    restored.restore_state(snapshot)
+                    for i in range(17, 21):
+                        image = full.render_frame(audio_chunk=chunk, **args(i, flow))
+                        for other in (prefix, restored):
+                            np.testing.assert_array_equal(image, other.render_frame(audio_chunk=chunk, **args(i, flow)))
+                    for item in (full, prefix, restored):
+                        item.release()
+
     def test_trajectory_alpha_blending_matches_dense_formula(self):
         rng = np.random.default_rng(197)
         for density in [0, .01, .24, .25, .5, 1.]:

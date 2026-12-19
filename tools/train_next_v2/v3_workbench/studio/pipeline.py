@@ -550,9 +550,10 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
         from tools.train_next_v2.v3_workbench.renderer import VideoRenderer
         from tools.train_next_v2.v3_workbench.prediction_overlay import PredictionOverlay
         y, sr = load_audio(str(audio))
+        # One native-clock lookup for both CSV and HUD, keeping the V/A masks.
+        baseline = raw_at(raw, ts, p['step_us'])
         hud = None
         if settings['mode'] == 'analysis':
-            baseline = raw_at(raw, ts, p['step_us'])
             effective_states = [dict(zip(EMOTIONS, row)) for row in effective]
             original_states = [dict(zip(EMOTIONS, row)) for row in baseline]
             label = ('MANUAL REVISION' if any(e['enabled'] for e in revision['edits']) else 'MODEL PREDICTION')
@@ -599,6 +600,8 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
                    *[k + '_raw_valid' for k in EMOTIONS],
                    *[k + '_effective' for k in EMOTIONS], *['visual_' + k for k in VISUAL_FIELDS], 'revision']
         if motion_enabled:columns += motion_fields
+        period = 60 / max(1., p['tempo'])
+        length = max(1, round(sr / settings['fps']))
         with open(folder / 'frame_values.csv', 'w', encoding='utf-8-sig', newline='') as f:
             csv_writer = csv.writer(f)
             csv_writer.writerow(columns)
@@ -608,23 +611,24 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
                 t = i / settings['fps']
                 vs = VisualState(**{k: int(v) if k in INTEGER_FIELDS else float(v)
                                     for k, v in zip(VISUAL_FIELDS, visual[i])})
-                offset, length = round(t * sr), max(1, round(sr / settings['fps']))
-                chunk = y[offset:offset + length]
-                if len(chunk) < length:
-                    chunk = np.pad(chunk, (0, length - len(chunk)))
                 beat = float(any(abs(t - b) < 1 / settings['fps'] for b in p['beat_times']))
-                period = 60 / max(1., p['tempo'])
                 motion_frame = sample_frame(motion_plan,int(ts[i])) if motion_enabled else None
                 if motion_enabled:
                     beat=max(beat,float(audio_controls['pulse_strength'][i]))
-                    frame = writer.render_frame(vs,chunk,beat,t*.05,(t%period)/period,motion=motion_frame)
+                if i < start_frame:
+                    writer.advance_frame(vs, beat, t * .05, (t % period) / period, motion=motion_frame)
                 else:
-                    frame = writer.render_frame(vs, chunk, beat, t * .05, (t % period) / period)
+                    offset = round(t * sr)
+                    chunk = y[offset:offset + length]
+                    if len(chunk) < length:
+                        chunk = np.pad(chunk, (0, length - len(chunk)))
+                    frame = writer.render_frame(vs, chunk, beat, t * .05, (t % period) / period,
+                                                motion=motion_frame)
                 if (i + 1) % (settings['fps'] * 10) == 0:
                     save_checkpoint(checkpoint_dir, checkpoint_key, writer)
                 if i >= start_frame:
                     writer.write_frame(frame)
-                    observed = raw_at(raw, [ts[i]], p['step_us'])[0]
+                    observed = baseline[i]
                     row=[i, ts[i], *[float(v) if np.isfinite(v) else '' for v in observed],
                          *np.isfinite(observed).tolist(),
                          *effective[i], *[getattr(vs, k) for k in VISUAL_FIELDS], revision['id']]
