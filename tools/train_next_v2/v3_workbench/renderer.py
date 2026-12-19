@@ -157,10 +157,10 @@ class ParticleSystem:
         hue_offsets = self._hue_offsets * \
             hue_range  # [-hue_range/2, +hue_range/2]
         hues = (hue_base + hue_offsets) % 360.0
+        sat = float(np.clip(saturation, 0.3, 1.0))
+        value = float(np.clip(brightness * 1.5, 0.3, 1.0))
         for i in range(self.max_p):
-            r, g, b = colorsys.hsv_to_rgb(hues[i] / 360.0,
-                                          float(np.clip(saturation, 0.3, 1.0)),
-                                          float(np.clip(brightness * 1.5, 0.3, 1.0)))
+            r, g, b = colorsys.hsv_to_rgb(hues[i] / 360.0, sat, value)
             self.color[i] = (int(b * 255), int(g * 255), int(r * 255))
 
     def build_vector_field(
@@ -298,11 +298,7 @@ class ParticleSystem:
           2. 在 overlay（帧的副本）上绘制每帧的粒子点（半径 1px）
           3. 用 addWeighted(overlay×0.4 + frame×0.6) 混合，使轨迹半透明
 
-        alpha 渐变：从旧→新，alpha 从 0.05 线性增长到 0.4，
-        视觉效果：近期位置较亮，远期位置渐隐（fade-out 效果）。
-
-        注意：每帧都完整重绘整个轨迹历史，计算量随 trail_length 线性增加。
-        trail_length 越长，渲染越慢，但视觉上流畅感越强。
+        传统引擎按历史顺序画点，所有点最后一次性混合，保留原先的遮挡顺序。
         """
         history = list(
             self.trail_history)[-trail_length:]  # 只取最近 trail_length 帧
@@ -311,18 +307,12 @@ class ParticleSystem:
             return  # 历史不足 2 帧时无需绘制
 
         overlay = frame.copy()  # 在副本上绘制，最后与原帧 alpha 混合
-        idx = np.where(self.active)[0]
-        n_active = len(idx)
-
-        for hi, positions in enumerate(history):
-            # alpha 从 0.05（最老帧）线性增长到 0.4（最新帧）
-            alpha = 0.05 + 0.35 * (hi / max(1, n_hist - 1))
-            n_pts = min(len(positions), n_active)
-            for pi in range(n_pts):
-                x, y = int(positions[pi, 0]), int(positions[pi, 1])
+        colors = self.color[self.active].tolist()
+        for positions in history:
+            # Legacy trails truncate toward zero; flow-v1 rounds instead.
+            points = positions[:len(colors)].astype(np.int32).tolist()
+            for (x, y), bgr in zip(points, colors):
                 if 0 <= x < self.W and 0 <= y < self.H:
-                    ci = idx[pi] if pi < len(idx) else pi % len(idx)
-                    bgr = tuple(int(c) for c in self.color[ci])
                     cv2.circle(overlay, (x, y), 1, bgr, -1)  # 1px 实心圆（轨迹点）
 
         # 将轨迹层以 40% 权重叠加到帧上（40% overlay + 60% 原帧）
@@ -333,11 +323,9 @@ class ParticleSystem:
         在帧上绘制所有活跃粒子（2px 实心圆点）。
         在轨迹之后绘制，确保粒子本体始终位于轨迹上方，视觉层次清晰。
         """
-        idx = np.where(self.active)[0]
-        for i in idx:
-            x, y = int(self.pos[i, 0]), int(self.pos[i, 1])
+        points = self.pos[self.active].astype(np.int32).tolist()
+        for (x, y), bgr in zip(points, self.color[self.active].tolist()):
             if 0 <= x < self.W and 0 <= y < self.H:
-                bgr = tuple(int(c) for c in self.color[i])
                 cv2.circle(frame, (x, y), 2, bgr, -1)  # 2px 实心圆（粒子本体）
 
 

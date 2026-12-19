@@ -283,18 +283,25 @@ class FlowParticleSystem:
 
     def render(self, frame):
         layer = np.zeros_like(frame)
+        # Batch the scalar conversions, but keep the original segment/particle
+        # order: intersecting antialiased trails are not interchangeable.
         for before, after, ids, alpha, _ in self.trail_segments():
-            for i in ids:
-                a, b = tuple(np.rint(before[i]).astype(int)), tuple(np.rint(after[i]).astype(int))
-                cv2.line(layer, a, b, tuple(int(c * alpha) for c in self.color[i]), 1, cv2.LINE_AA)
+            start = np.rint(before[ids]).astype(np.int32).tolist()
+            end = np.rint(after[ids]).astype(np.int32).tolist()
+            colors = (self.color[ids] * alpha).astype(np.uint8).tolist()
+            for a, b, color in zip(start, end, colors):
+                cv2.line(layer, a, b, color, 1, cv2.LINE_AA)
         cv2.add(frame, layer, dst=frame)
-        for i in np.flatnonzero(self.active):
-            point = tuple(np.rint(self.pos[i]).astype(int))
+        ids = np.flatnonzero(self.active)
+        points = np.rint(self.pos[ids]).astype(np.int32).tolist()
+        fade = np.minimum(1., np.minimum(self.age[ids] / .12,
+                                        np.maximum(0., (self.life[ids] - self.age[ids]) / .3)))
+        colors = (self.color[ids] * fade[:, None]).astype(np.uint8).tolist()
+        radii = np.maximum(1, np.rint(1.7 * self.short_side / 720 * self.sizes[ids])).astype(np.int32).tolist()
+        for point, radius, color in zip(points, radii, colors):
             if not (0 <= point[0] < self.W and 0 <= point[1] < self.H):
                 continue
-            fade = min(1., self.age[i] / .12, max(0., (self.life[i] - self.age[i]) / .3))
-            radius = max(1, int(round(1.7 * self.short_side / 720 * self.sizes[i])))
-            cv2.circle(frame, point, radius, tuple(int(c * fade) for c in self.color[i]), -1, cv2.LINE_AA)
+            cv2.circle(frame, point, radius, color, -1, cv2.LINE_AA)
 
     def export_state(self):
         arrays = {name: getattr(self, name).copy() for name in self.ARRAY_FIELDS}
