@@ -75,6 +75,9 @@ canvas#timeline{touch-action:none}
 #timeline+.plot-marker{top:22px;height:105px;box-shadow:0 145px #f6cf8d}
 #visual-timeline+.plot-marker{top:20px;height:135px}
 #motion-timeline+.plot-marker{top:15px;height:107px}
+#acoustic-timeline+.plot-marker{top:22px;height:55px;box-shadow:0 88px #f6cf8d}
+#legacy-reference+.plot-marker{top:22px;height:52px;box-shadow:0 82px #f6cf8d,0 164px #f6cf8d}
+#acoustic-timeline[data-ready="true"],#legacy-reference[data-ready="true"]{cursor:crosshair}
 
 /* Keep the project, model and listening controls in view before an export exists. */
 .has-project .workflow,body:not(.has-project) :is(.model-controls,.editor,.revision-controls){display:none}

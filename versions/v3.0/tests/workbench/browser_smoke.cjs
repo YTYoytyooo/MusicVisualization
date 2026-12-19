@@ -133,6 +133,21 @@ async function workflow(browser) {
   await restored.locator("#view-start").fill("5");
   await restored.locator("#view-end").fill("7");
   await restored.locator("#view-apply").click();
+  for (const id of ["acoustic-timeline","legacy-reference"]) {
+    const canvas=restored.locator("#"+id);
+    await canvas.evaluate(el=>{el.closest("details").open=true;});
+    await restored.locator("#"+id+'[data-ready="true"]').waitFor();
+    // Tapping the labels or the right margin stays inside the visible 5–7 s window.
+    await canvas.click({position:{x:10,y:35}});
+    assert.equal(Number(await restored.locator("#playhead").inputValue()),5);
+    const width=await canvas.evaluate(el=>el.clientWidth);
+    await canvas.click({position:{x:width-1,y:35}});
+    assert.equal(Number(await restored.locator("#playhead").inputValue()),7);
+    assert.ok(await restored.locator("#"+id+"+.plot-marker").isVisible());
+  }
+  assert.match(await restored.locator("#legacy-reference-values").innerText(),/0\.350.*未独立验证.*-0\.150.*0\.600/);
+  assert.match(await restored.locator("#acoustic-readout").innerText(),/-12\.0 dBFS.*800 Hz/);
+  await shot(restored,"reference-tracks");
   await restored.locator("#playhead").fill("6.3");
   await restored.locator("#playhead").press("Tab");
   await restored.locator("#project-toggle").click();
@@ -142,6 +157,12 @@ async function workflow(browser) {
   assert.equal(Number(await restored.locator("#playhead").inputValue()), 0);
   assert.equal(Number(await restored.locator("#view-start").inputValue()), 0);
   assert.equal(Number(await restored.locator("#view-end").inputValue()), 12);
+  for(const id of ["acoustic-timeline","legacy-reference"]){
+    const canvas=restored.locator("#"+id);
+    assert.ok(await restored.locator("#"+id+"+.plot-marker").isHidden());
+    await canvas.click({position:{x:120,y:30}});
+    assert.equal(Number(await restored.locator("#playhead").inputValue()),0);
+  }
   assert.deepEqual(errors, []);
   await ctx.close();
   console.log("PASS: independent gaps, A/B frames, read retry, conflicting edits and mobile draft recovery");

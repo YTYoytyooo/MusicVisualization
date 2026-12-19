@@ -27,13 +27,28 @@ def fixture(root, name='Browser regression'):
         stream.writeframes(np.zeros(8000 * 12, dtype='<i2').tobytes())
     mask = np.ones((24, 2), dtype=bool)
     mask[3, 0] = False
-    return store.create_project(
+    project = store.create_project(
         root / 'works', name, audio, None, None,
         {'duration': 12., 'tempo': 120., 'beat_times': (np.arange(24) * .5).tolist()},
         systems={'b01': dict(values=np.tile([.1, .2], (24, 1)), mask=mask,
                              times_us=np.arange(24) * 500000, step_us=500000,
                              model_sha256='fixture')},
         source_system='b01', provenance={'kind': 'synthetic'})
+    if name == 'Browser regression':
+        # Only the first disposable project has read-only reference tracks.
+        reference = project / 'analysis/legacy.npz'
+        np.savez_compressed(reference, values=np.tile([0.,0.,.35,-.15,.6], (24,1)))
+        acoustic = project / 'analysis/acoustic.json'
+        store.atomic_json(acoustic, {'acoustic': {
+            'times_us': (np.arange(24) * 500000).tolist(), 'rms_dbfs': [-12.] * 24,
+            'spectral_centroid_hz': [800.] * 24, 'rms_amplitude': [.25] * 24}})
+        metadata = store.read_json(project/'project.json')
+        metadata['provenance'].update(
+            legacy_reference_file='analysis/legacy.npz', legacy_reference_sha256=store.digest(reference),
+            legacy_reference_step_us=500000, frozen_result_file='analysis/acoustic.json',
+            source_result_sha256=store.digest(acoustic))
+        store.atomic_json(project/'project.json',metadata)
+    return project
 
 
 def check_revisions(project):
@@ -69,6 +84,7 @@ def main():
         project = fixture(Path(tmp))
         other = fixture(Path(tmp), 'Independent project using the same audio')
         originals = [project / 'audio.wav', project / 'analysis/b01_raw.npz',
+                     project / 'analysis/legacy.npz', project / 'analysis/acoustic.json',
                      project / 'revisions/r000000/revision.json']
         hashes = [store.digest(path) for path in originals]
         with server.make_server(project.parent, 0, start_queue=False) as http:

@@ -1826,14 +1826,14 @@
     else { edit.start_us = seconds("edit-start"); edit.end_us = seconds("edit-end"); }
     return edit;
   }
-  function trackCursor(canvas,width,ready) {
+  function trackCursor(canvas,width,ready,inset=52) {
     const marker=canvas.nextElementSibling;
     if (!ready) {
       marker.hidden=true;
       state.markers.delete(canvas.id);
       return;
     }
-    const whole=canvas.id==="overview", left=whole?10:52, right=width-(whole?10:15);
+    const whole=canvas.id==="overview", left=whole?10:inset, right=width-(whole?10:15);
     const track={marker,whole,left,right,scale:canvas.clientWidth/width};
     state.markers.set(canvas.id,track);
     moveMarker(track);
@@ -1983,7 +1983,7 @@
       const value=data.values[index]?.[column];
       readout.push(names[field]+" "+(Number.isFinite(value)?value.toFixed(3):"—"));
       if(!ctx)return;
-      const values=data.values.map(value=>value[column]),top=22+row*82,bottom=top+52,left=58,right=width-15;
+      const values=channelValues(data,"values",column),top=22+row*82,bottom=top+52,left=58,right=width-15;
       ctx.fillStyle="#a3b2c9";ctx.fillText(names[field],left,top-7);ctx.fillText("1",10,top+4);ctx.fillText("−1",4,bottom);
       ctx.strokeStyle=["#e8bc7d","#bc9bd9","#7aa8de"][row];ctx.lineWidth=1;ctx.beginPath();let started=false,priorY=0;
       for(const i of drawingIndices(times,values,values,right-left,"legacy-reference",field)){
@@ -1994,6 +1994,21 @@
       ctx.stroke();
     });
     $("legacy-reference-values").textContent=clock(state.time)+" · "+readout.join(" · ");
+  }
+  function drawReferencePlots(){
+    drawAcoustic();
+    drawLegacyReference();
+    const timeline=state.data?.timeline, acoustic=timeline?.acoustic, legacy=timeline?.legacy_reference;
+    const count=acousticTimes(acoustic)?.length;
+    const charts=[
+      ["acoustic-timeline",count&&(acoustic.rms_dbfs?.length===count||acoustic.spectral_centroid_hz?.length===count)],
+      ["legacy-reference",legacy?.times_us?.length&&legacy.values?.length===legacy.times_us.length]
+    ];
+    for(const [id,available] of charts){
+      const canvas=$(id),ready=Boolean(available&&canvas.closest("details").open);
+      canvas.dataset.ready=String(ready);
+      trackCursor(canvas,Math.max(280,canvas.clientWidth),ready,58);
+    }
   }
   function auditionRange(){
     const a=$("loop-a").value,b=$("loop-b").value;
@@ -2019,8 +2034,7 @@
     drawWaveform();
     drawVisual();
     drawOverview();
-    drawAcoustic();
-    drawLegacyReference();
+    drawReferencePlots();
     const canvas = $("timeline"), ctx = canvas.getContext("2d");
     const w = Math.max(280, canvas.clientWidth), h = 310, dpr = window.devicePixelRatio || 1;
     canvas.width = Math.round(w * dpr); canvas.height = h * dpr;
@@ -2501,8 +2515,8 @@
     if(tab!=="motion"){$("edit-layer").value=tab;populateFields();if(tab==="visual"&&state.data)requestVisualPlan();}
   });
   $("source-system").onchange=run(event=>switchDriver(event.target.value));
-  $("acoustic-timeline").closest("details").addEventListener("toggle",drawAcoustic);
-  $("legacy-reference-details").addEventListener("toggle",drawLegacyReference);
+  $("acoustic-timeline").closest("details").addEventListener("toggle",drawReferencePlots);
+  $("legacy-reference-details").addEventListener("toggle",drawReferencePlots);
   $("display-smoothing").onchange=()=>{
     state.displayWindow=Number($("display-smoothing").value);state.displayReference=null;
     if(state.data)try{localStorage.setItem("musicvisualization-v3:view:"+projectId(),String(state.displayWindow));}catch{}
@@ -2923,12 +2937,18 @@
   }
   function seekFromCanvas(event) {
     if (!state.data || state.loading) return;
-    const {x,width}=plotPoint(event), range=viewRange();
-    seek(range.start+(x-52)/(width-67)*range.span);
+    const {x,width}=plotPoint(event), range=viewRange(), canvas=event.currentTarget;
+    const track=state.markers.get(canvas.id);
+    if(!track&&(canvas.id==="acoustic-timeline"||canvas.id==="legacy-reference"))return;
+    const left=track?.left??52, fraction=(x-left)/(width-left-15);
+    // Clicking axis labels must never seek beyond the visible window.
+    seek(fraction<=0?range.start:fraction>=1?range.end:range.start+fraction*range.span);
   }
   $("waveform").onclick = seekFromCanvas;
   $("motion-timeline").onclick=seekFromCanvas;
   $("visual-timeline").onclick = seekFromCanvas;
+  $("acoustic-timeline").onclick=seekFromCanvas;
+  $("legacy-reference").onclick=seekFromCanvas;
   $("timeline").addEventListener("pointerdown", event => {
     if (!state.data || state.loading || state.busy || event.button !== 0) return;
     const {x,y,scale}=plotPoint(event);
