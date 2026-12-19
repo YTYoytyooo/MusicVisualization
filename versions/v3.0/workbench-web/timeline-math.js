@@ -8,6 +8,9 @@
 })(typeof globalThis === 'object' ? globalThis : this, function () {
   'use strict';
   const EMOTIONS = ['valence', 'arousal'];
+  // Keep native sampling inputs out of serialized drawing data. A replaced
+  // preview and its precomputed smoothing pass can be collected together.
+  const nativePreviews = new WeakMap();
   const BOUNDS = {hue_base: [0, 360], hue_range: [20, 120], saturation: [.3, 1],
     brightness: [.1, .9], particle_count: [50, 500], particle_speed: [.5, 8],
     field_turbulence: [0, 1], trail_length: [5, 60]};
@@ -178,7 +181,8 @@
   function timedAt(values, targets, times, linear, nominal=null,holdLastToEnd=false) {
     // Native clocks and preview targets are ordered. Walk the source once;
     // retain binary lookup for any backwards query without changing its value.
-    let index=-1, previous=-Infinity;
+    // Locate the first query directly, including a single seek near the end.
+    let index=-1, previous=Infinity;
     return targets.map(t => {
       if(t<previous)index=upperBound(times,t)-1;
       else while(index+1<times.length && times[index+1]<=t)index++;
@@ -249,7 +253,10 @@
     if(enabled)times.forEach((t,i)=>{
       const left=clamp(Math.floor(t/step),0,source.length-1),right=Math.min(source.length-1,left+1);
       const alpha=clamp((t-left*step)/step,0,1);
-      for(const c of [0,1])result[i][c]=source[left][c]*(1-alpha)+source[right][c]*alpha;
+      for(const c of [0,1]) {
+        const a=source[left][c], b=source[right][c];
+        result[i][c]=a===null || b===null ? a : a*(1-alpha)+b*alpha;
+      }
     });
     return result;
   }
@@ -293,9 +300,28 @@
     const timesUs = sourcePoints(raw.length, stepUs, durationUs, edits, true,nominalStepUs);
     const baseline = rawAt(raw, timesUs, stepUs,nominalStepUs,holdLastToEnd);
     const processed = smoothAt(raw,source,timesUs,stepUs,config.enabled,nominalStepUs,holdLastToEnd);
-    return {times: timesUs.map(t => t / 1e6), times_us: timesUs, raw: baseline,
+    const preview = {times: timesUs.map(t => t / 1e6), times_us: timesUs, raw: baseline,
       baseline:processed, smoothing:config,
       effective: applyEdits(processed, timesUs, edits, 'emotion', EMOTIONS), fields: EMOTIONS.slice()};
+    nativePreviews.set(preview, {
+      raw:config.enabled ? raw.map(row => row.slice()) : source, source,
+      step:Array.isArray(stepUs) ? clock.slice() : stepUs, durationUs, nominalStepUs, holdLastToEnd,
+      enabled:config.enabled, edits:edits.filter(e => e.enabled && e.layer === 'emotion')
+    });
+    return preview;
+  }
+  function emotionAt(preview, timeUs) {
+    const input=nativePreviews.get(preview);
+    if(!input)return null; // A read-only server plot has no native evaluator.
+    integer(timeUs, 'time_us');
+    if(timeUs>input.durationUs)throw new Error('播放时间超出歌曲范围');
+    const {raw, source, step, nominalStepUs, holdLastToEnd, enabled, edits}=input;
+    const times=[timeUs], original=rawAt(raw,times,step,nominalStepUs,holdLastToEnd);
+    const baseline=enabled
+      ? smoothAt(raw,source,times,step,true,nominalStepUs,holdLastToEnd)
+      : [original[0].slice()];
+    return {raw:original[0], baseline:baseline[0],
+      effective:applyEdits(baseline,times,edits,'emotion',EMOTIONS)[0]};
   }
   function sourcePreview(source, durationUs, edits = [], smoothing) {
     if(!source || typeof source!=='object')throw new Error('所选模型的原始对照数据不可用，请重新加载作品。');
@@ -471,7 +497,7 @@
       return channels.get(channel);
     };
   }
-  return {validateEdits, emotionPreview, sourcePreview, visualPreview, ease, weightAt, applyEdits, visualAt, roundEven, plotIndices,validateSmoothing,smoothSource,sourceClock,createExtentCache,
+  return {validateEdits, emotionPreview, emotionAt, sourcePreview, visualPreview, ease, weightAt, applyEdits, visualAt, roundEven, plotIndices,validateSmoothing,smoothSource,sourceClock,createExtentCache,
     visualValidationTimes: (plan, durationUs, edits) => {
       integer(durationUs, 'duration_us', 1);
       validatePlan(plan, durationUs);

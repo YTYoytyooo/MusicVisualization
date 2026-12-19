@@ -1652,7 +1652,7 @@
     }
     const duration = state.data.project.duration || t.times[t.times.length - 1] || 1;
     const left = 52, right = w - 15, plotWidth = right - left;
-    const sample=sampleAt(t.times,state.time),comparisons=comparisonCurves();
+    const comparisons=comparisonCurves();
     $("display-legend").hidden=!state.displayWindow;
     if(state.displayWindow&&!state.displayReference){
       const source=state.data.timeline;
@@ -1753,10 +1753,19 @@
         ctx.fillText(clock(time).slice(0,range.span<10?8:5), Math.min(w - 40, tx - 12), bottom + 17);
       }
     }
-    const raw = t.raw?.[sample], effective = t.effective?.[sample];
+    // Use the native song clock, not the preceding point of a decimated plot.
+    const point = StudioTimeline.emotionAt(t, Math.round(state.time * 1e6));
+    const sample = point ? -1 : sampleAt(t.times, state.time);
+    const raw = point?.raw ?? t.raw?.[sample], effective = point?.effective ?? t.effective?.[sample];
+    const baseline = point?.baseline ?? t.baseline?.[sample];
     const fmt = v => Number.isFinite(v) ? v.toFixed(3) : "—";
-    $("point-values").textContent = clock(state.time) + "　V " + fmt(effective?.[0]) +
-      "（原始 " + fmt(raw?.[0]) + "）　A " + fmt(effective?.[1]) + "（原始 " + fmt(raw?.[1]) + "）";
+    const position = point ? clock(state.time) : "只读采样 " + clock(t.times[sample]);
+    $("value-time").textContent = position;
+    for (const [c,name] of ["V","A"].entries()) {
+      $("value-"+name).textContent = name + " " + fmt(effective?.[c]);
+      $("source-"+name).textContent = "原始 " + fmt(raw?.[c]) +
+        (t.smoothing?.enabled && baseline ? " · 制作基线 " + fmt(baseline[c]) : "");
+    }
   }
   function drawWaveform() {
     const canvas = $("waveform"), ctx = canvas.getContext("2d");
