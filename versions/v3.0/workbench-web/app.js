@@ -2109,29 +2109,37 @@
         (t.smoothing?.enabled && baseline ? " · 制作基线 " + fmt(baseline[c]) : "");
     }
   }
+  let paintedWaveform;
   function drawWaveform() {
     const canvas = $("waveform"), ctx = canvas.getContext("2d");
     const w = Math.max(280, canvas.clientWidth), h = 76, dpr = window.devicePixelRatio || 1;
+    const data = state.data?.timeline?.waveform || state.preview?.waveform;
+    const {start,end}=viewRange(), duration=state.data?.project.duration;
+    trackCursor(canvas,w,data?.times?.length&&data.peaks?.length);
+    // The project replaces this read-only waveform on reload. Edits and
+    // display smoothing affect the other canvases, never the original PCM.
+    const last=paintedWaveform;
+    if(last&&last.data===data&&last.w===w&&last.dpr===dpr&&last.duration===duration&&
+        last.start===start&&last.end===end)return;
+    paintedWaveform=null;
     canvas.width = Math.round(w*dpr); canvas.height = h*dpr;
     ctx.scale(dpr,dpr); ctx.clearRect(0,0,w,h);
-    const data = state.data?.timeline?.waveform || state.preview?.waveform;
     ctx.font = "11px sans-serif"; ctx.fillStyle = "#a3b2c9";
-    trackCursor(canvas,w,data?.times?.length&&data.peaks?.length);
     if (!data || !data.times?.length || !data.peaks?.length) {
       ctx.fillText("暂无音频波形数据，仍可使用音频播放器和下方曲线。", 12, 40);
       return;
     }
-    const left = 52, right = w-15, duration = state.data.project.duration || 1;
+    const left = 52, right = w-15;
     ctx.strokeStyle = "#2b3a50"; ctx.beginPath(); ctx.moveTo(left,38); ctx.lineTo(right,38); ctx.stroke();
-    ctx.strokeStyle = "#6389a2"; ctx.lineWidth = Math.max(1,(right-left)/data.times.length);
-    ctx.beginPath();
-    for (let i=0; i<data.times.length; i++) {
-      const peak=Math.min(1,Math.max(0,Number(data.peaks[i])||0));
-      const x=viewX(data.times[i],left,right), height=peak*29;
-      if(x<left||x>right)continue;
-      ctx.moveTo(x,38-height); ctx.lineTo(x,38+height);
+    const peaks=StudioTimeline.waveformPeaks(data.times,data.peaks,start,end,right-left,duration);
+    ctx.fillStyle="#6389a2";
+    for(let x=0; x<peaks.length;){
+      const value=peaks[x],first=x++;
+      while(x<peaks.length&&peaks[x]===value)x++;
+      if(value>0)ctx.fillRect(left+first,38-value*29,x-first,value*58);
     }
-    ctx.stroke(); ctx.fillStyle="#a3b2c9"; ctx.fillText("波形",4,42);
+    ctx.fillStyle="#a3b2c9"; ctx.fillText("峰值",4,42);
+    paintedWaveform={data,w,dpr,duration,start,end};
   }
   function shadeImpact(ctx, layer, field, left, right, top, bottom, duration) {
     const edit = state.tx?.candidate || visibleEdits().find(e => e.id === state.editingId);

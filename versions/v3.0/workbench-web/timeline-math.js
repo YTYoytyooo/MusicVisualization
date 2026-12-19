@@ -520,6 +520,28 @@
       return channels.get(channel);
     };
   }
+  // store.create_project saves the start and absolute peak of each PCM
+  // block, not instantaneous samples. Each pixel covers a half-open interval.
+  function waveformPeaks(times, peaks, start, end, width, duration) {
+    const result = new Float64Array(width).fill(-1);
+    if (!(end > start) || !width) return result;
+    const scale = width / (end - start);
+    const limit = Math.min(end, duration);
+    for (let i = Math.max(0, upperBound(times, start) - 1); i < times.length && times[i] < limit; i++) {
+      if (!Number.isFinite(peaks[i]) || peaks[i] < 0) continue;
+      const a = Math.max(start, times[i]);
+      // PCM blocks cover at most 50 ms. Do not extend across absent blocks.
+      const b = Math.min(limit, times[i + 1] ?? limit, times[i] + .05);
+      if (!(b > a)) continue;
+      // Ignore floating-point noise at exact pixel boundaries.
+      const first = Math.floor((a - start) * scale + 1e-7);
+      const stop = Math.min(width, Math.ceil((b - start) * scale - 1e-7));
+      const peak = Math.min(1, peaks[i]);
+      for (let x = first; x < stop; x++) result[x] = Math.max(result[x], peak);
+    }
+    return result;
+  }
+
   // Keep both endpoints, reducing label count before sacrificing precision.
   // Axis marks always stay on the true clock, even where their text is inset.
   function timeTicks(start, end, left, right, clock, measure) {
@@ -544,7 +566,7 @@
     }
     return [];
   }
-  return {validateEdits, emotionPreview, emotionAt, sourcePreview, visualPreview, ease, weightAt, applyEdits, visualAt, roundEven, plotIndices,validateSmoothing,smoothSource,sourceClock,createExtentCache,timeTicks,
+  return {validateEdits, emotionPreview, emotionAt, sourcePreview, visualPreview, ease, weightAt, applyEdits, visualAt, roundEven, plotIndices,validateSmoothing,smoothSource,sourceClock,createExtentCache,timeTicks,waveformPeaks,
     visualValidationTimes: (plan, durationUs, edits) => {
       integer(durationUs, 'duration_us', 1);
       validatePlan(plan, durationUs);
