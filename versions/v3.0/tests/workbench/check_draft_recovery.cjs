@@ -236,6 +236,49 @@ function acceptedState(h){
     h.c.confirmAction=async()=>{h.values.set(h.key,"newer");return true;};
     await h.button("丢弃本地草稿").onclick();assert.equal(h.values.get(h.key),"newer");
   });
+  function delayedVisual(){
+    const h=harness(),c=h.c,state=h.state;
+    const visual={id:"hue",layer:"visual",field:"hue_base",operation:"interval_set",value:188,
+      start_us:3e6,end_us:5e6,transition_in_us:1e6,transition_out_us:1e6,enabled:true};
+    const preview={key:"verified-plan"};
+    let release;
+    const plan=new Promise(resolve=>{release=()=>resolve(preview);});
+    Object.assign(c,{getEdit:()=>plain(visual),durationUs:()=>10e6,finishMotion:async()=>{},DOMException,
+      candidatePlanFor:()=>plan,StudioTimeline:{validateEdits:plain,visualPreview:()=>({effective:[188]})},
+      setTimeout:()=>1,validateTemporary:()=>{throw Error("unexpected temporary retry");}});
+    for(const id of ["edit-value","edit-start","edit-end","edit-in","edit-out"])h.get(id).value="1";
+    state.confirmEpoch=1;state.requestSeq=0;state.localFrame=null;
+    state.tx={base:plain(saved),loadSerial:1,project:"p",revision:"r",editId:"hue",smoothing};
+    vm.runInContext(["evaluateInput","flushInput","queueCurrentTransaction","checkedVisualPreview","finishPending"].map(fn).join("\n"),c);
+    c.evaluateInput();
+    return {...h,release};
+  }
+  await test("Enter freezes a valid input even before its visual plan is available",async()=>{
+    const h=delayedVisual();
+    assert.equal(h.state.tx.remoteStatus,"planning");assert.equal(h.state.tx.valid,true);
+    const confirming=h.c.finishPending();await Promise.resolve();
+    assert.equal(h.state.undoStack.length,0);assert.equal(h.requests.length,0);
+    h.release();await confirming;
+    assert.equal(h.state.undoStack.length,1);assert.equal(h.state.edits.at(-1).value,188);
+    assert.equal(h.requests.length,1);
+  });
+  for(const field of ["loadSerial","confirmEpoch"])await test("late visual plan cannot confirm after "+field+" changes",async()=>{
+    const h=delayedVisual();const before=acceptedState(h);
+    const confirming=h.c.finishPending();
+    await new Promise(r=>setImmediate(r));assert.ok(h.state.finalizing);
+    h.state[field]++;h.release();
+    await assert.rejects(confirming,{name:"AbortError"});
+    assert.deepEqual(acceptedState(h),before);assert.equal(h.requests.length,0);assert.equal(h.values.size,0);
+  });
+  await test("a local visual rejection precedes every mutation of history or accepted state",async()=>{
+    const h=delayedVisual();const before=acceptedState(h);
+    // A rejected temporary curve must revert to the last accepted preview.
+    before.preview=before.confirmedPreview;
+    h.c.StudioTimeline.visualPreview=()=>{throw Error("visual bound exceeded");};
+    h.release();
+    await assert.rejects(h.c.finishPending(),/visual bound exceeded/);
+    assert.deepEqual(acceptedState(h),before);assert.equal(h.values.size,0);
+  });
   await test("a failed local input preview never commits edits, history, storage or a successor",async()=>{
     const h=harness(),tx={edits:h.payload().edits,loadSerial:1,project:"p",revision:"r",smoothing};
     h.state.confirmQueue=[tx,{...tx}];h.state.redoStack.push({edits:[]});const before=acceptedState(h);

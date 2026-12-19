@@ -144,15 +144,15 @@
       tx.planSignature=nextSignature;
       const emotion = localEmotion(edits);
       let visual = null;
-      if (candidate.layer === "visual") {
-        if (!state.visualPlan || state.planSignature !== emotionSignature(edits))
-          throw new Error("真实视觉规划基线尚未准备好。请等待规划完成，不能用模拟曲线代替。");
-        visual = StudioTimeline.visualPreview(state.visualPlan, durationUs(), edits);
-      }
+      // A pending baseline is not an invalid edit. Freeze the input now so
+      // Enter/blur can confirm it using the real plan when it arrives.
+      const needsPlan = candidate.layer === "visual" && candidate.enabled !== false;
+      if (needsPlan && state.visualPlan && state.planSignature === nextSignature)
+        visual = checkedVisualPreview(state.visualPlan, edits);
       tx.edits = edits; tx.valid = true; tx.error = "";
       tx.lastValidEdits = clone(edits);
       tx.changed = JSON.stringify(tx.base) !== JSON.stringify(edits);
-      tx.remoteStatus = "pending";
+      tx.remoteStatus = needsPlan && !visual ? "planning" : "pending";
       state.preview = emotion;
       scheduleMotionPlan(edits,state.motion);
       if (visual) state.visualPreview = visual;
@@ -198,9 +198,9 @@
       await api("/api/projects/" + urlId(tx.project) + "/preview",
         {base_revision:tx.revision, edits, smoothing:tx.smoothing}, current);
       if (!current()) return;
+      if (plan) adoptVisualPlan(plan, edits);
       tx.remoteStatus = "valid"; tx.error = "";
       tx.lastAcceptedEdits = clone(edits);
-      if (plan) adoptVisualPlan(plan, edits);
     } catch (error) {
       if (!current()) return;
       tx.valid = false; tx.error = error.message; tx.remoteStatus = "error";
@@ -242,6 +242,7 @@
           // payload. Never push history or replace the baseline on failure.
           const acceptedEdits=clone(tx.edits);
           const acceptedPreview=localEmotion(acceptedEdits);
+          const visual = plan && checkedVisualPreview(plan, acceptedEdits);
           const oldEmotion = emotionSignature(state.edits);
           if (JSON.stringify(state.edits) !== JSON.stringify(tx.edits)) {
             pushHistory(state.undoStack, state.edits); state.redoStack = [];
@@ -250,7 +251,7 @@
           state.confirmedPreview = acceptedPreview;
           if (!state.editingId) state.editingId = tx.editId;
           persistDraft(); renderEdits();
-          if (plan) adoptVisualPlan(plan, state.edits);
+          if (plan) adoptVisualPlan(plan, state.edits, visual);
           else if (oldEmotion !== emotionSignature(state.edits)) invalidateVisualPlan();
           if (!state.tx?.changed && !state.confirmQueue.length) state.preview = state.confirmedPreview;
           scheduleMotionPlan(state.edits,state.motion);
@@ -278,10 +279,18 @@
     });
   }
   async function finishPending() {
+    const serial=state.loadSerial, epoch=state.confirmEpoch;
+    const check=()=>{
+      if (serial!==state.loadSerial || epoch!==state.confirmEpoch)
+        throw new DOMException("本次调整已取消。", "AbortError");
+    };
     await finishMotion();
+    check();
     queueCurrentTransaction();
-    while (state.confirmPromise) await state.confirmPromise;
+    while (state.confirmPromise) { await state.confirmPromise; check(); }
     if (state.tx?.error) throw new Error(state.tx.error);
+    if (state.tx?.changed || state.localFrame !== null)
+      throw new DOMException("已开始新的调整，请确认后再继续。", "InvalidStateError");
   }
   function cancelAdjustment(all = false) {
     if(all)cancelMotion();
@@ -311,10 +320,17 @@
     state.visualPlan = null; state.visualPreview = null; state.planSignature = null;
     if (state.visualRequested) requestVisualPlan();
   }
-  function adoptVisualPlan(plan, edits) {
+  function checkedVisualPreview(plan, edits) {
+    const signature = JSON.stringify([plan.key, state.sourceSystem, edits]);
+    if (plan.key && state.visualPreview?.signature === signature) return state.visualPreview;
+    const preview = StudioTimeline.visualPreview(plan, durationUs(), edits);
+    preview.signature = signature;
+    return preview;
+  }
+  function adoptVisualPlan(plan, edits, preview = checkedVisualPreview(plan, edits)) {
     state.planSeq++; state.planRequest = false; state.planJob = null;
     state.visualPlan = plan; state.planSignature = emotionSignature(edits);
-    state.visualPreview = StudioTimeline.visualPreview(plan, durationUs(), edits);
+    state.visualPreview = preview;
     $("visual-plan-state").textContent = "真实规划基线与后端校验已就绪 · " + (plan.key || "");
   }
   function planRecordCurrent(record) {
@@ -417,10 +433,10 @@
       if (serial !== state.loadSerial || seq !== state.planSeq || id !== projectId() ||
           rev !== revisionId() || signature !== emotionSignature(state.edits)) return;
       if (result.status === "ready") {
+        const preview = checkedVisualPreview(result.plan, state.edits);
         state.visualPlan = result.plan; state.planSignature = signature; state.planJob = null;
-        state.visualPreview = StudioTimeline.visualPreview(result.plan, durationUs(), visibleEdits());
+        state.visualPreview = preview;
         $("visual-plan-state").textContent = "真实规划基线已就绪 · " + (result.plan.key || "");
-        if (state.tx?.candidate?.layer === "visual") scheduleInput(state.tx.field);
       } else {
         state.planJob = result.job_id;
         $("visual-plan-state").textContent = "真实规划排队 / 计算中，完成后自动读取。";
@@ -619,7 +635,9 @@
     return async event => {
       if (event) event.preventDefault();
       try { await fn(event); }
-      catch (error) { notice(error.message || String(error), true); }
+      catch (error) {
+        if (error.name !== "AbortError") notice(error.message || String(error), true);
+      }
     };
   }
   function clock(seconds) {
@@ -1477,6 +1495,7 @@
       // Compute before committing history or accepted edits: a failed preview
       // must leave the previous accepted draft intact.
       const nextPreview=localEmotion(next);
+      const visual = plan && checkedVisualPreview(plan, next);
       if (JSON.stringify(previous) !== JSON.stringify(next) ||
           JSON.stringify(previousSmoothing)!==JSON.stringify(state.smoothing)||
           JSON.stringify(previousMotion)!==JSON.stringify(state.motion)) {
@@ -1496,7 +1515,7 @@
       state.preview = state.confirmedPreview = nextPreview;
       if(preview.motion)adoptMotionPlan(preview.motion,next,state.motion);
       else scheduleMotionPlan(next,state.motion);
-      if (plan) adoptVisualPlan(plan, next);
+      if (plan) adoptVisualPlan(plan, next, visual);
       else if (oldEmotion !== emotionSignature(next) ||
         JSON.stringify(previousSmoothing)!==JSON.stringify(state.smoothing)) invalidateVisualPlan();
       accepted=true;
@@ -2384,6 +2403,8 @@
       if (updated) editRecord(updated, false);
       notice("关键帧调整已校验并写入本地草稿。请保存修订后生成视频。");
     } catch (error) {
+      // Do not roll an older drag back over a new input or another project.
+      if (error.name==="AbortError" || error.name==="InvalidStateError") throw error;
       cancelAdjustment();
       editRecord(drag.original, false);
       drawTimeline();

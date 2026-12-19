@@ -91,6 +91,16 @@ async function test(name,body){try{await body();results.push({name,passed:true})
     assert.equal(h.state.drag,null);assert.equal(h.state.tx,null);assert.equal(h.get("edit-value").value,.4);
     assert.equal(h.captures.size,0);assert.match(h.notices.at(-1),/未生效.*rejected/);
   });
+  for(const name of ["AbortError","InvalidStateError"])await test("late "+name+" leaves the new edit alone",async()=>{
+    const h=harness();h.fire("pointerdown");
+    const next={changed:true,editId:"new"};
+    h.context.finishPending=async()=>{
+      h.state.tx=next;h.get("edit-value").value=".63";throw new DOMException("superseded",name);
+    };
+    await h.fire("pointerup");
+    assert.equal(h.state.tx,next);assert.equal(h.get("edit-value").value,".63");
+    assert.equal(h.captures.size,0);
+  });
   console.log(JSON.stringify({checks:results,passed:results.filter(r=>r.passed).length,total:results.length},null,2));
   if(results.some(r=>!r.passed))process.exitCode=1;
 })();
