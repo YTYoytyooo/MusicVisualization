@@ -273,8 +273,10 @@ def prepare_visual_plan(path, base_revision, edits, progress=None, cancel=None, 
     return {'project_id': Path(path).name, 'emotion_key': key, 'plan_key': key}
 
 
-def validate_preview(path, edits, smoothing=None, motion=None, source_system=None):
-    """Authoritative draft validation; never synthesize a fake visual baseline."""
+def validate_preview(path, edits, smoothing=None, motion=None, source_system=None, *, view='full'):
+    """Validate the same source, draft and visual probes for every response view."""
+    if view not in ('full', 'validate', 'motion'):
+        raise ValueError('未知的草稿预览响应类型')
     p = load_project(path, system=source_system)
     edits = validate_edits(edits, p['duration_us'])
     payload = timeline_payload(path, edits=edits, smoothing=smoothing, motion=motion, source_system=source_system)
@@ -289,7 +291,17 @@ def validate_preview(path, edits, smoothing=None, motion=None, source_system=Non
                     | set(frame_times(p['duration_us'], 60).tolist()) | set(cached['times_us'])
                     | set(visual_validation_times(cached, p['duration_us'], edits).tolist()))
         visual_at(states, np.array(cached['times_us']), ts, edits)
-    return payload
+    if view == 'full':
+        return payload
+    # These file-backed display records pass through unchanged in the full
+    # response. Reject non-finite JSON there even when the client has a copy.
+    json.dumps([payload[k] for k in ('waveform', 'acoustic', 'comparison_systems', 'legacy_reference')],
+               allow_nan=False, ensure_ascii=False)
+    result = {'source_system': payload['source_system'], 'raw_sha256': payload['raw_sha256'],
+              'source_count': len(payload['source_raw'])}
+    if view == 'motion':
+        result['motion'] = payload['motion']
+    return result
 
 
 def plan(path, revision, iterations=200, progress=None, cancel=None):

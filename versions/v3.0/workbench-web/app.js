@@ -581,7 +581,7 @@
     el.hidden = false;
   }
   const projectRequests=StudioWorkbenchState.createProjectRequestQueue();
-  async function api(path, body, stillCurrent) {
+  async function api(path, body, stillCurrent, previewView="validate") {
     if(body!==undefined && /\/(?:preview|previews|revisions|visual-plan|motion-plan)$/.test(path) && body.source_system===undefined)
       body={...body,source_system:state.sourceSystem};
     if(body!==undefined && /\/(?:preview|previews|revisions|visual-plan)$/.test(path) &&
@@ -595,6 +595,9 @@
       headers: body === undefined ? {} : { "Content-Type": "application/json", "X-Studio-Token": state.token },
       body: body === undefined ? undefined : JSON.stringify(body)
     };
+    // Local previews use the native samples from the project. Only history
+    // operations need a fresh authoritative motion track with validation.
+    if (body !== undefined && path.endsWith("/preview")) options.headers["X-Studio-Preview"]=previewView;
     return projectRequests.run(path,options.method,async()=>{
       // Only opt-in temporary previews can expire while waiting for the cache.
       // Confirmation/save calls never opt in. An already sent request finishes
@@ -1466,7 +1469,8 @@
       const unchangedNumeric=JSON.stringify(previous)===JSON.stringify(next)&&JSON.stringify(previousSmoothing)===JSON.stringify(state.smoothing);
       const plan = unchangedNumeric?null:await candidatePlanFor(next, context,"confirmed");
       if (!transactionContext(context)) throw new Error("项目已切换，此次草稿操作未应用。");
-      const preview = await api(projectRoute() + "/preview", { base_revision: revisionId(), edits: next });
+      const preview = await api(projectRoute() + "/preview", { base_revision: revisionId(), edits: next },
+        undefined, "motion");
       if (state.loading || serial !== state.loadSerial) throw new Error("项目已切换，此次草稿操作未应用。");
       if(expectedStorage&&localStorage.getItem(expectedStorage.key)!==expectedStorage.value)
         throw new Error("本地草稿已由其他页面更新，本次恢复未应用。请重新打开此项目后恢复最新草稿。");

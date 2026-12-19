@@ -160,6 +160,9 @@ class RenderPipelineTests(unittest.TestCase):
         store.atomic_json(source, {'acoustic':{'times_seconds':[0.], 'rms_amplitude':[.8]}})
         with self.assertRaisesRegex(ValueError, '声学参考记录校验失败'):
             pipeline.timeline_payload(path)
+        for view in ('validate', 'motion'):
+            with self.assertRaisesRegex(ValueError, '声学参考记录校验失败'):
+                pipeline.validate_preview(path, [], view=view)
 
     def test_missing_dimension_rejected_before_visual_search(self):
         path = self.project(gap=True)

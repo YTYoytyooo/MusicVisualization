@@ -294,7 +294,8 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                         motion_args = {'motion':base.get('motion') if body['motion'] is None else body['motion']} if 'motion' in body else (
                             {'motion':base['motion']} if base.get('motion',{}).get('engine')=='flow-v1' else {})
                         self.json_response(validate_preview(path, body['edits'], smoothing=body.get('smoothing'),
-                            source_system=body.get('source_system',base.get('source_system')), **motion_args))
+                            source_system=body.get('source_system',base.get('source_system')),
+                            view=self.headers.get('X-Studio-Preview', 'full'), **motion_args))
                     elif parts[3] == 'motion-plan':
                         base = load_revision(path, body['base_revision'])
                         from .store import load_raw

@@ -88,6 +88,37 @@ class ServerJobTests(unittest.TestCase):
         self.assertLess(len(json.dumps(short)), len(json.dumps(full)))
         self.assertEqual(self.request('/api/projects/../renders')[0], 400)
 
+    def test_preview_views_share_validation_and_default_is_full(self):
+        route = '/api/projects/' + self.project.name + '/preview'
+        base = store.load_revision(self.project)
+        body = {'base_revision':base['id'], 'edits':[], 'source_system':'v2'}
+        def get(view, **changes):
+            return self.request(route, {**body, **changes}, headers={'X-Studio-Preview':view})[:2]
+        code, full, _ = self.request(route, body)
+        self.assertEqual(code, 200)
+        self.assertEqual(get('full'), (200, full))
+        self.assertEqual(len(full['source_raw']), 10)
+        identity = {'raw_sha256':full['raw_sha256'], 'source_system':'v2', 'source_count':10}
+        self.assertEqual(get('validate'), (200, identity))
+        self.assertEqual(get('motion'), (200, {**identity, 'motion':full['motion']}))
+        self.assertEqual(get('unknown')[0], 400)
+        bad = dict(id='offset', layer='emotion', field='valence', operation='interval_offset',
+                   start_us=0, end_us=900000, value=.9, transition_in_us=0, transition_out_us=0)
+        for changes in ({'edits':[bad], 'source_system':'b01'},
+                        {'motion':{'engine':'unknown'}},
+                        {'edits':[{**bad, 'layer':'visual', 'field':'brightness'}]}):
+            error = get('full', **changes)
+            self.assertEqual(error[0],400)
+            for view in ('validate', 'motion'):
+                self.assertEqual(get(view, **changes), error)
+        self.assertEqual(store.load_revision(self.project), base)
+        # A broken comparison must still prevent validation of an intact driver.
+        (self.project/'analysis/b01_raw.npz').write_bytes(b'damaged')
+        for view in ('full', 'validate', 'motion'):
+            code, error = get(view)
+            self.assertEqual(code, 400)
+            self.assertIn('原始预测校验失败', error['error'])
+
     def test_driver_save_is_new_revision_and_stale_write_rejected(self):
         route='/api/projects/'+self.project.name+'/revisions'
         base=store.load_revision(self.project)['id']

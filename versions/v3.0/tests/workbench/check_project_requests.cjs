@@ -28,6 +28,14 @@ async function test(name,run){try{await run();checks.push({name,passed:true});}c
     const a=h.api('/api/projects/a/preview',{});await h.api('/api/projects/ab/motion-plan',{});
     assert.equal(calls.length,2);gate.resolve(ok());await a;
   });
+  await test('compact response views are limited to draft validation',async()=>{
+    const calls=[];
+    const h=harness(async(url,options)=>{calls.push(options.headers['X-Studio-Preview']);return ok();});
+    await h.api('/api/projects/p/preview',{});
+    await h.api('/api/projects/p/preview',{},undefined,'motion');
+    for(const suffix of ['previews','revisions','motion-plan','visual-plan'])await h.api('/api/projects/p/'+suffix,{});
+    assert.deepEqual(calls,['validate','motion',undefined,undefined,undefined,undefined]);
+  });
   await test('job polling, assets and unrelated routes do not wait for a project preview',async()=>{
     const gate=deferred(),calls=[];const h=harness(url=>{calls.push(url);return url.endsWith('/preview')?gate.promise:Promise.resolve(ok());});
     const pending=h.api('/api/projects/p/preview',{});
