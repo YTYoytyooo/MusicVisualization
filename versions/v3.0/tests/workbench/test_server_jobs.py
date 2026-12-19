@@ -79,7 +79,8 @@ class ServerJobTests(unittest.TestCase):
                 'id':render_id, 'created_at':created, 'revision':'r000000',
                 'settings':{'width':640,'height':360,'fps':30},
                 'status':'succeeded','video_file':'output.mp4','csv_file':'frame_values.csv'})
-            (folder/'preview.png').touch()
+            for filename in ('preview.png', 'output.mp4', 'frame_values.csv'):
+                (folder / filename).write_bytes(b'present')
         route = '/api/projects/' + self.project.name
         code, full, _ = self.request(route)
         self.assertEqual(code, 200)
@@ -95,6 +96,60 @@ class ServerJobTests(unittest.TestCase):
         self.assertTrue(last['csv_url'].endswith('/v-bbb/frame_values.csv'))
         self.assertLess(len(json.dumps(short)), len(json.dumps(full)))
         self.assertEqual(self.request('/api/projects/../renders')[0], 400)
+
+    def test_render_history_isolates_unreadable_records_and_absent_media(self):
+        root = self.project/'renders'
+        folder = root / 'v-partial'
+        record = {'id':folder.name, 'status':'succeeded', 'video_file':'output.mp4',
+                  'csv_file':'frame_values.csv', 'motion_engine':'flow-v1',
+                  'smoothing':{'enabled':True}, 'video_url':'/stale', 'motion_json_url':'/stale'}
+        store.atomic_json(folder/'render.json', record)
+        for name in ('output.mp4', 'frame_values.csv'):
+            (folder/name).touch()
+        for name in ('motion_plan.csv', 'predictions_baseline.csv'):
+            (folder/name).write_bytes(b'present')
+        for rid, data in [('v-bad','{'), ('v-list','[]'), ('v-other',json.dumps(record)),
+                          ('v-nan','{"id":"v-nan","fps":NaN}'), ('v-wrong','{"id":"v-wrong","settings":1}')]:
+            (root/rid).mkdir()
+            (root/rid/'render.json').write_text(data, encoding='utf-8')
+        (root/'v-empty').mkdir()
+        route = '/api/projects/' + self.project.name
+        code, body, _ = self.request(route)
+        self.assertEqual(code, 200)
+        self.assertEqual(body['renders'], self.request(route+'/renders')[1]['renders'])
+        rows = {r['id']:r for r in body['renders']}
+        self.assertEqual(len(rows),7)
+        partial = rows.pop(folder.name)
+        for item in rows.values():
+            self.assertEqual(item['status'],'unavailable')
+            self.assertTrue(item['error'])
+        self.assertEqual(partial['status'],'succeeded')
+        self.assertIn('视频',partial['warning'])
+        for key in ('video_url','csv_url','motion_json_url'):
+            self.assertNotIn(key, partial)
+        for key in ('motion_csv_url','baseline_csv_url'):
+            self.assertEqual(self.request(partial[key])[1],b'present')
+        for name in ('output.mp4','frame_values.csv','motion_plan.json'):
+            (folder/name).write_bytes(b'{}')
+        fresh = next(r for r in self.request(route+'/renders')[1]['renders'] if r['id']==folder.name)
+        self.assertNotIn('warning',fresh)
+        for key in ('video_url','csv_url','motion_json_url'):
+            self.assertIn('/renders/v-partial/',fresh[key])
+            self.assertEqual(self.request(fresh[key])[0],200)
+        self.assertEqual(store.read_json(folder/'render.json'), record)
+
+    def test_render_downloads_only_use_expected_names(self):
+        folder = self.project / 'renders' / 'v-archive'
+        store.atomic_json(folder/'render.json', {'id':folder.name,'status':'succeeded',
+            'video_file':'../output.mp4','csv_file':'render.json','baseline_csv_url':'/stale'})
+        for name in ('predictions_baseline.csv','motion_plan.csv','output.mp4'):
+            (folder/name).write_bytes(b'present')
+        row, = server.render_history(self.project,self.project.name)
+        self.assertEqual([k for k in row if k.endswith('_url')],['manifest_url'])
+        self.assertIn('逐帧数值',row['warning'])
+        for name in ('../v-archive','..','v-archive/../v-archive'):
+            with self.assertRaises(ValueError):
+                server.output_path(self.project,name,'output.mp4')
 
     def test_preview_views_share_validation_and_default_is_full(self):
         route = '/api/projects/' + self.project.name + '/preview'

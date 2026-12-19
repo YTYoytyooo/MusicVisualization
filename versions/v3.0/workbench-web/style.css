@@ -153,6 +153,7 @@ canvas#timeline{touch-action:none}
 .output-details{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 18px;font-size:12px;line-height:1.5;color:var(--muted);margin-bottom:12px}
 .output-details strong,.output-row strong{font-variant-numeric:tabular-nums;color:var(--text)}
 .verified-output,.output-row small.verified-output{color:var(--accent)}
+.output-row small.danger{color:var(--danger)}
 .output-warning{display:block;color:var(--warn);font-weight:500}
 .output-row{overflow-wrap:anywhere}
 #download-raw:empty,#download-links:empty{display:none}

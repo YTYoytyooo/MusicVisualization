@@ -55,6 +55,17 @@ async function test() {
   await flush();
   assert.equal(projectReads,1);
   assert.equal(outputReads,5);
+  // A file may be restored while a previous response is in flight.
+  updates.requestOutputs("a");
+  await flush(id => {
+    updates.requestOutputs(id);
+    return load(id);
+  });
+  assert.deepEqual(results,[[4],[5]]);
+  await flush();
+  await flush();
+  assert.deepEqual(results,[[4],[5],[7]]);
+  assert.equal(projectReads,1);
   console.log("PASS completion during save, revision/project switches, retry and independent output refresh");
 }
 test().catch(error => { console.error(error); process.exitCode=1; });

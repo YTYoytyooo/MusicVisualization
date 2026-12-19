@@ -5,7 +5,7 @@ import mimetypes
 from pathlib import Path
 import secrets
 from urllib.parse import urlparse, parse_qs, unquote
-from .store import (ROOT, DEFAULT_PROJECTS, list_projects, load_project, load_revision,
+from .store import (ROOT, SAFE_ID, DEFAULT_PROJECTS, list_projects, load_project, load_revision,
                     read_json, resolve_project, save_revision, project_lock, RevisionConflict)
 from .pipeline import (RENDER_FIELDS, timeline_payload, validate_render_options, validate_preview,
                        cached_visual_plan, planning_key)
@@ -35,25 +35,86 @@ def source_catalog():
     return {'analyses': analyses, 'v2_projects': legacy, 'library': analysis_store.library()}
 
 
+VIDEO_FILES = ('output.mp4', 'video_silent.avi')
+OUTPUT_FILES = {
+    'frame_values.csv': 'csv_url', 'preview.png': 'preview_url',
+    'predictions_effective.csv': 'effective_csv_url', 'predictions_baseline.csv': 'baseline_csv_url',
+    'visual_plan.csv': 'visual_csv_url', 'render.json': 'manifest_url',
+    'motion_plan.csv': 'motion_csv_url', 'motion_plan.json': 'motion_json_url',
+}
+
+
+def output_path(project, render_id, filename):
+    if not (SAFE_ID.fullmatch(render_id) and render_id.startswith('v-') and
+            (filename in OUTPUT_FILES or filename in VIDEO_FILES)):
+        raise ValueError('非法媒体路径')
+    path = project.resolve() / 'renders' / render_id / filename
+    if path.resolve() != path:
+        raise ValueError('输出文件路径与记录不匹配')
+    return path
+
+
+def _output_record(project, project_id, render_id):
+    item = read_json(output_path(project, render_id, 'render.json'))
+    if (not isinstance(item, dict) or item.get('id') != render_id or
+            not isinstance(item.get('settings', {}), dict) or
+            not isinstance(item.get('created_at', ''), str)):
+        raise ValueError('输出记录标识或格式错误')
+    # One non-finite value or invalid Unicode would break the full project response.
+    json.dumps(item, ensure_ascii=False, allow_nan=False).encode('utf-8')
+    item = {k: v for k, v in item.items() if not k.endswith('_url')}
+    prefix = f"/media/{project_id}/renders/{render_id}/"
+    missing = []
+    video = item.get('video_file')
+    files = dict(OUTPUT_FILES)
+    if video in VIDEO_FILES:
+        files[video] = 'video_url'
+    if item.get('csv_file') != 'frame_values.csv':
+        del files['frame_values.csv']
+    smooth = item.get('smoothing') or {}
+    motion = item.get('motion') or {}
+    if not isinstance(smooth, dict) or not isinstance(motion, dict):
+        raise ValueError('输出配置格式错误')
+    if not smooth.get('enabled'):
+        del files['predictions_baseline.csv']
+    if (item.get('motion_engine') or motion.get('engine')) != 'flow-v1':
+        del files['motion_plan.csv'], files['motion_plan.json']
+    for filename, key in files.items():
+        try:
+            source = output_path(project, render_id, filename)
+            if source.is_file() and source.stat().st_size:
+                item[key] = prefix + filename
+        except (OSError, ValueError, RuntimeError):
+            # Missing or inaccessible media should not hide other valid downloads.
+            continue
+    if video or item.get('status') == 'succeeded':
+        if 'video_url' not in item:
+            missing.append('视频')
+    if item.get('csv_file') and 'csv_url' not in item:
+        missing.append('逐帧数值')
+    if item.get('status') == 'succeeded':
+        for filename, label in (('predictions_baseline.csv', '制作平滑基线'),
+                                ('motion_plan.csv', '运动计划 CSV'), ('motion_plan.json', '运动计划 JSON')):
+            if filename in files and files[filename] not in item:
+                missing.append(label)
+    if missing:
+        item['warning'] = '、'.join(missing) + '缺失、为空或无法访问。恢复文件后可刷新输出列表。'
+    item.update({key: value for key, value in item.get('settings', {}).items()
+                 if key in ('width','height','fps')})
+    return item
+
+
 def render_history(path, project_id):
-    """Also used by the polling client, independent of the motion cache."""
+    """Report archive availability separately from live task state."""
     renders = []
-    for f in sorted((path / 'renders').glob('v-*/render.json'), reverse=True):
-        item = read_json(f)
-        prefix = f"/media/{project_id}/renders/{item['id']}"
-        if item.get('video_file'):
-            item['video_url'] = prefix + '/' + item['video_file']
-        if item.get('csv_file'):
-            item['csv_url'] = prefix + '/' + item['csv_file']
-        if (f.parent / 'preview.png').is_file():
-            item['preview_url'] = prefix + '/preview.png'
-        for filename, key in (('predictions_effective.csv','effective_csv_url'),
-                              ('predictions_baseline.csv','baseline_csv_url'),
-                              ('visual_plan.csv','visual_csv_url'), ('render.json','manifest_url')):
-            if (f.parent / filename).is_file():
-                item[key] = prefix + '/' + filename
-        item.update({key: value for key, value in item.get('settings', {}).items()
-                     if key in ('width','height','fps')})
+    for folder in sorted((path / 'renders').glob('v-*'), reverse=True):
+        if not folder.is_dir():
+            continue
+        try:
+            item = _output_record(path, project_id, folder.name)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            item = {'id':folder.name, 'status':'unavailable',
+                    'error':'无法读取这份输出记录。请检查所在目录的 render.json，恢复后刷新输出列表。'}
         renders.append(item)
     # Consumers choose the last matching item as the newest. UUID order is random.
     renders.sort(key=lambda item: (item.get('created_at', ''), item['id']))
@@ -197,9 +258,9 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                     if parts[2:] == ['audio']:
                         path = project / load_project(project)['audio_file']
                     else:
-                        if len(parts) != 5 or parts[2] != 'renders' or parts[4] not in ('output.mp4', 'video_silent.avi', 'frame_values.csv', 'preview.png', 'predictions_effective.csv', 'predictions_baseline.csv', 'visual_plan.csv', 'motion_plan.csv', 'motion_plan.json', 'render.json'):
+                        if len(parts) != 5 or parts[2] != 'renders':
                             raise ValueError('非法媒体路径')
-                        path = (project / 'renders' / parts[3] / parts[4]).resolve()
+                        path = output_path(project, parts[3], parts[4])
                     if not path.resolve().is_relative_to(project.resolve()):
                         raise ValueError('媒体路径越界')
                     self.send_file(path)

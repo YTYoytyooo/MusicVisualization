@@ -92,15 +92,18 @@
   // Observing a terminal job does not imply its output reached the editor.
   // A failed fetch, busy save or project switch leaves the update pending.
   function createJobUpdates(){
-    const seen = new Set(), outputs = new Set();
+    const seen = new Set(), outputs = new Map();
+    // A later refresh request may arrive while a previous read is still in flight.
+    function requestOutputs(owner){ if (owner) outputs.set(owner, Symbol()); }
     let projects = false;
     return {
+      requestOutputs,
       completed(job, owner, initial = false){
         if (seen.has(job.id)) return;
         seen.add(job.id);
         if (initial) return;
         if (job.kind === "render" || job.kind === "preview") {
-          if (owner) outputs.add(owner);
+          requestOutputs(owner);
         } else if (["analyze","import_v2","import_analysis","import-v2","import-analysis"].includes(job.kind)) {
           projects = true;
         }
@@ -112,13 +115,15 @@
         }
         const target = current();
         if (!target || !outputs.has(target.id)) return;
+        const request = outputs.get(target.id);
         const result = await fetchOutputs(target.id);
         const latest = current();
-        if (!latest || latest.id !== target.id || latest.serial !== target.serial) return;
+        if (!latest || latest.id !== target.id || latest.serial !== target.serial ||
+            outputs.get(target.id) !== request) return;
         if (result.project_id !== target.id || !Array.isArray(result.renders))
           throw new Error("返回的输出记录与当前作品不匹配");
         applyOutputs(result.renders);
-        outputs.delete(target.id);
+        if (outputs.get(target.id) === request) outputs.delete(target.id);
       }
     };
   }
@@ -218,7 +223,9 @@
     const source=(systems||[]).find(item=>item.id===sourceSystem);
     return [["下载原始预测（"+sourceSystem+"）",source?.raw_csv_url],["下载当前视频",render?.video_url],
       ["下载逐帧数值",render?.csv_url],["下载生效情绪",render?.effective_csv_url],
-      ["下载视觉计划",render?.visual_csv_url],["下载输出记录",render?.manifest_url||render?.render_json_url]];
+      ["下载制作平滑基线",render?.baseline_csv_url],["下载视觉计划",render?.visual_csv_url],
+      ["下载运动计划 CSV",render?.motion_csv_url],["下载运动计划 JSON",render?.motion_json_url],
+      ["下载输出记录",render?.manifest_url||render?.render_json_url]];
   }
   function describeOutput(item,duration,clock){
     const settings=item.settings||{},preview=item.kind==="preview";

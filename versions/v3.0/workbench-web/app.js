@@ -927,6 +927,7 @@
     $("editor").setAttribute("aria-disabled", String(state.loading || !state.data));
     $("editor").setAttribute("aria-busy", String(state.loading || state.busy));
     $("revision-select").disabled = blocked;
+    $("refresh-outputs").disabled = blocked;
     $("source-system").disabled = blocked || pending();
     $("project-list").querySelectorAll("button").forEach(button => { button.disabled = state.loading || state.busy; });
     $("draft-state").textContent = state.loading ? "正在载入项目…" : pending() ? "临时预览 · 尚待确认" :
@@ -987,6 +988,7 @@
     summary.append(node("strong",info.kind+" · "+info.range),node("span",info.format));
     if(info.requested)summary.append(node("span","请求区间 "+info.requested));
     if(info.verification)summary.append(node("span",info.verification,"verified-output"));
+    if(r.warning)summary.append(node("span",r.warning,"danger"));
     source.textContent="所选视频与配套文件 · "+info.kind+" · "+info.range+" · "+info.origin+
       " · 驱动 "+info.driver+" · "+r.id;
   }
@@ -1391,6 +1393,17 @@
     const select = $("render-select");
     const completed = (state.data.renders || []).filter(r =>
       safeMediaUrl(r.video_url) && ["success", "succeeded", "completed", "complete", "done"].includes(String(r.status).toLowerCase()));
+    const issues = state.data.renders.filter(r => r.status==="unavailable"||r.warning).length;
+    $("outputs-status").textContent="共 "+state.data.renders.length+" 条记录 · "+completed.length+" 个可播放视频"+
+      (issues?" · "+issues+" 条记录或文件需要检查":"")+" · 运行进度请查看后台任务。";
+    if(state.compare){
+      const updated=completed.find(r=>r.id===state.compare.id);
+      if(!updated||updated.video_url!==state.compare.video_url){
+        state.compare=null;
+        const ref=$("compare-video");
+        ref.pause();state.mediaSeeks.clear(ref);ref.removeAttribute("src");ref.load();
+      }else state.compare=updated;
+    }
     $("video-panel").hidden=!completed.length;
     $("video-empty").hidden=Boolean(completed.length);
     select.replaceChildren(node("option", completed.length ? "选择生成结果" : "尚无生成视频"));
@@ -1422,7 +1435,13 @@
     history.replaceChildren();
     if(!state.data.renders?.length)history.append(node("p","尚未生成视频。每次生成会固定其模型、修订和制作配置。","muted"));
     for(const output of [...(state.data.renders||[])].reverse()){
-      const item=node("div",undefined,"output-row"),info=outputDetails(output);
+      const item=node("div",undefined,"output-row");
+      if(output.status==="unavailable"){
+        item.append(node("strong","记录不可用 · "+output.id),node("small",output.error,"danger"));
+        history.append(item);
+        continue;
+      }
+      const info=outputDetails(output);
       item.append(node("strong",info.kind+" · "+info.range),node("span",info.format),
         node("span",statusLabels[output.status]||output.status||"状态未知"));
       const stamp=output.created_at||output.created_utc, created=Date.parse(stamp);
@@ -1442,7 +1461,9 @@
         };
         item.append(button);
       }
-      if(output.error)item.append(node("small",String(output.error),"danger"));history.append(item);
+      if(output.warning)item.append(node("small",output.warning,"danger"));
+      if(output.error)item.append(node("small",String(output.error),"danger"));
+      history.append(item);
     }
   }
   function selectRender(id, preservePosition = false) {
@@ -1472,11 +1493,6 @@
     links.replaceChildren();
     $("download-raw").replaceChildren();
     const downloads=StudioWorkbenchState.outputDownloads(state.data.systems,state.sourceSystem,r);
-    if(r&&(r.motion_engine||r.motion?.engine)==="flow-v1"){
-      const prefix="/media/"+urlId(projectId())+"/renders/"+urlId(r.id)+"/";
-      downloads.push(["下载运动计划 CSV",r.motion_csv_url||prefix+"motion_plan.csv"],
-        ["下载运动计划 JSON",r.motion_json_url||prefix+"motion_plan.json"]);
-    }
     for (const [index,[label, value]] of downloads.entries()) {
       const href = safeMediaUrl(value);
       if (href) {
@@ -2640,6 +2656,12 @@
   $("project-toggle").onclick=()=>setLibraryOpen($("project-library").hidden);
   libraryWidth.addEventListener("change",()=>setLibraryOpen(!state.data||$("project-library").contains(document.activeElement)));
   $("project-search").oninput=renderProjects;
+  $("refresh-outputs").onclick=()=>{
+    if(!state.data||state.loading||state.busy)return;
+    state.jobUpdates.requestOutputs(projectId());
+    $("outputs-status").textContent="正在刷新输出列表，暂时失败时会自动重试。";
+    pollJobs();
+  };
   $("jobs-scope").onchange=()=>{state.jobsExpanded=false;pollJobs();};
   $("jobs-more").onclick=()=>{state.jobsExpanded=!state.jobsExpanded;pollJobs();};
   $("zoom-in").onclick=run(()=>zoomViewport(2));
