@@ -9,7 +9,7 @@ from .store import (ROOT, DEFAULT_PROJECTS, list_projects, load_project, load_re
                     read_json, resolve_project, save_revision, project_lock)
 from .pipeline import (RENDER_FIELDS, timeline_payload, validate_render_options, validate_preview,
                        cached_visual_plan, planning_key)
-from .jobs import JobManager, validate_consumer, validate_consumer_seq
+from .jobs import JobManager, JobRecordsUnavailable, validate_consumer, validate_consumer_seq
 from .paths import WORKSPACE, WEB_ROOT
 
 
@@ -207,6 +207,8 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                     self.send_file(WEB_ROOT / ('index.html' if url.path == '/' else url.path[1:]))
                 else:
                     self.json_response({'error': 'Not found'}, 404)
+            except JobRecordsUnavailable as exc:
+                self.json_response({'error': str(exc)}, 503)
             except (ValueError, KeyError) as exc:
                 self.json_response({'error': str(exc)}, 400)
             except FileNotFoundError as exc:
@@ -385,6 +387,8 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                     self.json_response(manager.retry(parts[2]), 202)
                 else:
                     self.json_response({'error': 'Not found'}, 404)
+            except JobRecordsUnavailable as exc:
+                self.json_response({'error': str(exc)}, 503)
             except (ValueError, KeyError, TypeError) as exc:
                 self.json_response({'error': str(exc)}, 400)
             except FileNotFoundError as exc:

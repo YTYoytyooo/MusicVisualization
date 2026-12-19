@@ -17,6 +17,10 @@ TERMINAL = {'succeeded', 'failed', 'cancelled', 'interrupted'}
 CONSUMER_ID = re.compile(r'^[a-zA-Z0-9_.:-]{1,200}$')
 
 
+class JobRecordsUnavailable(RuntimeError):
+    """An incomplete scan cannot establish that the single worker is idle."""
+
+
 def launch_record(projects, job):
     """Freeze command, code and immutable inputs before publishing a queue item."""
     from tools.train_next_v2.v3_studio.jobs import environment
@@ -218,7 +222,13 @@ class JobManager:
         # recovery or retry always reads the full current record from disk.
         finished = {}
         result = []
-        for p in self.folder.glob('j-*.json'):
+        # Path.glob can silently suppress errors opening the directory. A
+        # permission failure is not evidence of an idle queue.
+        try:
+            records = [p for p in self.folder.iterdir() if p.match('j-*.json')]
+        except OSError as exc:
+            raise JobRecordsUnavailable('任务目录暂不可读，请检查 .jobs 目录的访问权限。') from exc
+        for p in records:
             try:
                 if view != 'full':
                     stat = p.stat()
@@ -230,6 +240,10 @@ class JobManager:
                             result.append(deepcopy(prior[1]))
                         continue
                 job = read_json(p)
+                if (not isinstance(job, dict) or job.get('id') != p.stem
+                        or job.get('status') not in ACTIVE | TERMINAL
+                        or not isinstance(job.get('created_at'), str)):
+                    raise ValueError('任务记录不完整')
                 if job['status'] in ('running', 'cancelling') and self.cancel_path(job['id']).is_file():
                     job['status'] = 'cancelling'
                 if view != 'full' and job['status'] in TERMINAL:
@@ -239,8 +253,12 @@ class JobManager:
                         result.append(deepcopy(summary))
                 elif view != 'active' or job['status'] in ACTIVE:
                     result.append(job_summary(job) if view == 'summary' else job)
-            except (ValueError, OSError):
-                pass
+            except OSError as exc:
+                raise JobRecordsUnavailable(
+                    f'暂时无法读取任务 {p.stem}，队列将在下次轮询时重试。请检查文件占用和访问权限。') from exc
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise JobRecordsUnavailable(
+                    f'任务 {p.stem} 记录异常。请保留原文件并检查 .jobs 目录，队列已暂停启动新任务。') from exc
         if view != 'full':
             self._finished = finished
         return sorted(result, key=lambda j: j['created_at'], reverse=True)
@@ -480,6 +498,10 @@ class JobManager:
                     (self.folder / f"{job['id']}.started").touch()
                     self.processes[job['id']] = proc
                     del proc  # Do not retain the last exited Windows process handle in this loop.
+            except JobRecordsUnavailable:
+                # No partial scheduling or repeated tracebacks. Polling clients
+                # get a diagnostic and retain the last complete list.
+                continue
             except Exception:
                 traceback.print_exc()
 

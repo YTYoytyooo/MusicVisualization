@@ -275,6 +275,66 @@ class ServerJobTests(unittest.TestCase):
             self.assertNotIn('launch', job)
             self.assertNotIn('payload', job)
 
+    def test_atomic_reader_only_retries_transient_permission_errors(self):
+        path = self.root/'record.json'
+        store.atomic_json(path, {'result':'complete'})
+        actual_open = open
+        attempts = []
+        def briefly_locked(*args, **kwargs):
+            attempts.append(args[0])
+            if len(attempts) <= 2:
+                raise PermissionError('locked')
+            return actual_open(*args, **kwargs)
+        with patch.object(store, 'open', briefly_locked, create=True), patch.object(store.time, 'sleep') as pause:
+            self.assertEqual(store.read_json(path), {'result':'complete'})
+            self.assertEqual(pause.call_count, 2)
+        with patch.object(store, 'open', side_effect=PermissionError, create=True), patch.object(store.time, 'sleep') as pause:
+            with self.assertRaises(PermissionError):
+                store.read_json(path)
+            self.assertEqual(pause.call_count, 4)
+            self.assertLess(sum(call.args[0] for call in pause.call_args_list), .1)
+        path.write_text('broken', encoding='utf-8')
+        with patch.object(store.time, 'sleep') as pause:
+            with self.assertRaises(json.JSONDecodeError):
+                store.read_json(path)
+            with self.assertRaises(FileNotFoundError):
+                store.read_json(self.root/'absent.json')
+            pause.assert_not_called()
+
+    def test_incomplete_queue_scan_cannot_launch_or_duplicate_work(self):
+        m = self.manager()
+        item = m.request_plan({'project_id':self.project.name,
+                               'base_revision':store.load_revision(self.project)['id'],
+                               'edits':[], 'source_system':'b01'}, 'same')
+        path = m.path(item['id'])
+        original = path.read_bytes()
+        with self.queued_http(m):
+            with patch.object(jobs, 'read_json', side_effect=PermissionError('locked')):
+                for view in ('full', 'summary', 'active'):
+                    with self.assertRaisesRegex(jobs.JobRecordsUnavailable, item['id']):
+                        m.list(view=view)
+                with self.assertRaises(jobs.JobRecordsUnavailable):
+                    m.request_plan(item['payload'], 'same')
+                code, data, _ = self.request('/api/jobs?view=summary')
+                self.assertEqual(code, 503)
+                self.assertIn(item['id'], data['error'])
+                self.assertNotIn(str(self.root), data['error'])
+                with patch.object(m.stopping, 'wait', side_effect=[False, True]), patch.object(jobs.subprocess, 'Popen') as spawn:
+                    m._loop()
+                    spawn.assert_not_called()
+            with patch.object(Path, 'iterdir', side_effect=PermissionError):
+                with self.assertRaises(jobs.JobRecordsUnavailable):
+                    m.list(view='active')
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(self.request('/api/jobs?view=summary')[1]['jobs'][0]['id'], item['id'])
+            self.assertEqual(m.request_plan(item['payload'], 'same')['id'], item['id'])
+            self.assertEqual(m.list(), [item])
+            for corrupt in ('{', '[]', '{"id":"another"}', '{"status":"running"}'):
+                path.write_text(corrupt, encoding='utf-8')
+                with self.assertRaisesRegex(jobs.JobRecordsUnavailable, '记录异常'):
+                    m.list(view='active')
+                self.assertEqual(path.read_text(encoding='utf-8'), corrupt)
+
     def test_polling_only_reaps_exited_launchers(self):
         m = self.manager()
         live = Mock()

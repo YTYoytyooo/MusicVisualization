@@ -35,8 +35,17 @@ def object_digest(value):
 
 
 def read_json(path):
-    with open(path, encoding='utf-8-sig') as stream:
-        return json.load(stream)
+    # Windows can deny opening the destination while another process is
+    # publishing an atomic update. Never interpret that as a missing record.
+    # Do not retry parse errors, missing files, or a permanent denial forever.
+    for attempt in range(5):
+        try:
+            with open(path, encoding='utf-8-sig') as stream:
+                return json.load(stream)
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(.005 * (2 ** attempt))
 
 
 def atomic_json(path, data):
