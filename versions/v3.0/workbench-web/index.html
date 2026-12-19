@@ -15,6 +15,8 @@
       <label class="project-search">查找项目<input id="project-search" type="search" placeholder="搜索项目名称…" autocomplete="off"></label>
       <nav id="project-list" aria-label="音乐项目"><p class="muted">正在连接本地服务…</p></nav>
       <details class="new-project"><summary>＋ 新建分析项目</summary>
+        <p class="catalog-state hint" role="status" hidden></p>
+        <button class="catalog-retry quiet" type="button" hidden>重新读取素材</button>
         <form id="create-form">
           <label>项目名称<input name="name" placeholder="可选，例如 Happy Adventure"></label>
           <label>Vm 内音乐完整路径<input name="audio_path" required placeholder="D:\2_datas\Vm\data\音乐\song.mp3" autocomplete="off"></label>
@@ -27,6 +29,8 @@
         </form>
       </details>
       <details class="new-project"><summary>＋ 复用分析 / 导入 V2 作品</summary>
+        <p class="catalog-state hint" role="status" hidden></p>
+        <button class="catalog-retry quiet" type="button" hidden>重新读取素材</button>
         <form id="import-analysis-form"><label>已有 V3 分析<select id="analysis-source" required></select></label><label>作品名称<input name="name" placeholder="可选"></label><label>初始驱动模型<select id="analysis-driver"><option value="B01">B01 · 研究候选</option><option value="B00">B00 · 对照</option></select></label><button class="secondary" type="submit">复用分析建立作品</button></form>
         <form id="import-v2-form"><label>已有 V2 项目<select id="v2-source"><option value="">请选择项目或填写下方路径</option></select></label><label>V2 项目完整路径<input name="path" required placeholder="D:\2_datas\Vm\data\v2.0\projects\p-…"></label><label>作品名称<input name="name" placeholder="可选"></label><button class="secondary" type="submit">导入为 V3 副本</button><p class="hint">保留 V2 原件、原驱动模型和历史数据；不自动替换为 B01。</p></form>
       </details>

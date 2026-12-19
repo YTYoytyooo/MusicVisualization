@@ -908,10 +908,45 @@
     state.token = result.token;
     state.projects = result.projects || [];
     renderProjects();
-    await refreshSources();
   }
-  async function refreshSources(){
-    const result=await api("/api/sources");state.sources=result;
+  // Source discovery verifies local analysis records. Never hold the editor
+  // or draft recovery open while a closed import panel scans those files.
+  let catalogRequest = null, catalogReady = false, catalogVersion = 0;
+  function catalogState(message, failed = false) {
+    for (const panel of document.querySelectorAll(".new-project")) {
+      const status = panel.querySelector(".catalog-state");
+      status.textContent = message;
+      status.hidden = !message;
+      status.classList.toggle("danger", failed);
+      panel.querySelector(".catalog-retry").hidden = !failed;
+    }
+  }
+  function refreshSources() {
+    if (catalogRequest || catalogReady) return catalogRequest;
+    catalogState("正在读取已有素材和分析…");
+    const version = catalogVersion;
+    catalogRequest = api("/api/sources").then(result => {
+      if (version !== catalogVersion) return;
+      populateSources(result);
+      catalogReady = true;
+      catalogState("");
+    }).catch(error => {
+      if (version === catalogVersion)
+        catalogState("素材列表读取失败。仍可手动填写路径。" + error.message, true);
+    }).finally(() => {
+      catalogRequest = null;
+      if (version !== catalogVersion && document.querySelector(".new-project[open]"))
+        return refreshSources();
+    });
+    return catalogRequest;
+  }
+  function invalidateSources() {
+    catalogVersion++;
+    catalogReady = false;
+    if (document.querySelector(".new-project[open]")) refreshSources();
+  }
+  function populateSources(result) {
+    state.sources=result;
     for(const [id,items,label,value] of [
       ["analysis-source",result.analyses||[],item=>item.name||item.id,item=>item.id],
       ["v2-source",result.v2_projects||[],item=>item.name||item.id,item=>item.path],
@@ -1140,7 +1175,11 @@
       if (state.selectedRender && $("video").readyState >= 1)
         seek($("video").currentTime + videoOffset(), "video");
       drawTimeline();
-      await refreshProjects();
+      // The response includes the project head even when viewing an old
+      // revision. Keep the sidebar current without a second bootstrap.
+      const summary=state.projects.find(p=>p.id===id);
+      if (summary) summary.current_revision=data.project.current_revision;
+      renderProjects();
     } finally {
       if (serial === state.loadSerial) {
         state.loading = false;
@@ -1986,7 +2025,14 @@
     document.querySelector(".inspector").dataset.tab=tab;
     for(const item of document.querySelectorAll("[data-inspector]"))item.setAttribute("aria-pressed",String(item.dataset.inspector===tab));
   }
-  $("refresh-projects").onclick = run(refreshProjects);
+  $("refresh-projects").onclick = run(async () => {
+    invalidateSources();
+    await refreshProjects();
+  });
+  for (const panel of document.querySelectorAll(".new-project")) {
+    panel.addEventListener("toggle", () => { if (panel.open) refreshSources(); });
+    panel.querySelector(".catalog-retry").onclick = refreshSources;
+  }
   for(const button of document.querySelectorAll("[data-inspector]"))button.onclick=run(async()=>{
     if(state.data)await finishPending();
     const tab=button.dataset.inspector;activateInspector(tab);
