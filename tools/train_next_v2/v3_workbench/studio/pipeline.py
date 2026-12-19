@@ -375,7 +375,12 @@ def frame_span(settings, duration_us):
     return first, stop
 
 
+RENDER_FIELDS = frozenset({'mode', 'fps', 'width', 'height', 'start', 'end'})
+
+
 def validate_render_options(p, options):
+    if not isinstance(options, dict) or set(options) - RENDER_FIELDS:
+        raise ValueError('导出参数无效。请直接填写 mode、fps、width、height、start、end，不要嵌套 options。')
     result = {'mode': options.get('mode', 'analysis'), 'fps': options.get('fps', 30),
               'width': options.get('width', 1280), 'height': options.get('height', 720),
               'start': options.get('start', 0), 'end': options.get('end')}
@@ -396,7 +401,7 @@ def validate_render_options(p, options):
 
 
 def create_preview_snapshot(path, base_revision, edits, smoothing=None, edit_id=None,
-                            motion=None, motion_edit_id=None, source_system=None):
+                            motion=None, motion_edit_id=None, source_system=None, options=None):
     """Freeze a validated draft independently of the formal revision pointer."""
     path = Path(path)
     previous = load_revision(path, base_revision)
@@ -408,12 +413,13 @@ def create_preview_snapshot(path, base_revision, edits, smoothing=None, edit_id=
     edits = validate_edits(edits, p['duration_us'])
     if any(e['layer'] == 'visual' and e['enabled'] for e in edits) and cached_visual_plan(path,edits,smoothing=smoothing,source_system=source_system) is None:
         raise ValueError('请先等待当前修改的真实规划校验完成，再创建预览')
-    validate_preview(path, edits, smoothing, motion, source_system)
+    if edit_id is not None and motion_edit_id is not None:
+        raise ValueError('预览只能选择一个修改或运动覆盖')
     selected = next((e for e in edits if e['id'] == edit_id), None)
-    if edit_id and selected is None:
+    if edit_id is not None and selected is None:
         raise ValueError('预览选择的修改不存在')
     selected_motion = next((e for e in motion['overrides'] if e['id']==motion_edit_id), None)
-    if motion_edit_id and selected_motion is None:
+    if motion_edit_id is not None and selected_motion is None:
         raise ValueError('预览选择的运动覆盖不存在')
     if selected_motion:
         left = selected_motion['start_us']-selected_motion['transition_in_us']
@@ -427,11 +433,20 @@ def create_preview_snapshot(path, base_revision, edits, smoothing=None, edit_id=
         end = min(p['duration'], (right + 2000000) / 1e6)
     else:
         start, end = 0., min(p['duration'],10.)
+    requested = {'start':start, 'end':end, 'width':640, 'height':360, 'fps':30, 'mode':'analysis'}
+    if options is not None:
+        requested.update(options)
+    settings = validate_render_options(p, requested)
+    validate_preview(path, edits, smoothing, motion, source_system)
     data = {'id':'s-' + uuid.uuid4().hex[:12], 'base_revision':base_revision,
              'analysis_sha256':p['raw_sha256'], 'created_at':now(), 'edits':edits,'smoothing':smoothing,
              'motion':motion, 'source_system':p.get('source_system'),
              'audio_sha256':p['audio_sha256'], 'model_sha256':p.get('model_sha256'),
-            'options':{'start':start,'end':end,'width':640,'height':360,'fps':30,'mode':'analysis'}}
+            'options':settings}
+    if options is not None:
+        # HTTP jobs supply even an empty set of overrides, so defaults are
+        # frozen too. Older snapshots may have separate queue overrides.
+        data['options_locked'] = True
     data['sha256'] = object_digest(data)
     atomic_json(path / 'previews' / data['id'] / 'snapshot.json', data)
     return data
@@ -452,8 +467,11 @@ def render_preview(path, snapshot_id, options=None, progress=None, cancel=None):
         raise ValueError('预览快照与原始音频不匹配')
     if saved.get('model_sha256') != pinned.get('model_sha256'):
         raise ValueError('预览快照与驱动模型身份不匹配')
+    settings = validate_render_options(pinned, {**saved['options'], **(options or {})})
+    if saved.get('options_locked') and settings != saved['options']:
+        raise ValueError('预览任务参数与冻结快照不一致，请重新创建预览')
     revision = {**saved, 'id':snapshot_id,'snapshot_id':snapshot_id}
-    return render(path, options={**saved['options'],**(options or {})},progress=progress,cancel=cancel,_snapshot=revision)
+    return render(path, options=settings,progress=progress,cancel=cancel,_snapshot=revision)
 
 
 def render(path, revision_id=None, options=None, progress=None, cancel=None,

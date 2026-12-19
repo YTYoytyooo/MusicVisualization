@@ -167,10 +167,7 @@ class ServerJobTests(unittest.TestCase):
         self.assertEqual(m.list(view='summary'), [])
         self.assertFalse(m._finished)
 
-    def test_polling_view_and_full_records_are_separate(self):
-        m = self.manager()
-        item = m.submit('render', {'project_id':self.project.name, 'revision':'r000000', 'options':{}})
-        m.cancel(item['id'])
+    def queued_http(self, m):
         with patch.object(server, 'JobManager', return_value=m):
             http = server.make_server(self.root/'works', 0, start_queue=True)
         thread = threading.Thread(target=http.serve_forever, daemon=True)
@@ -178,7 +175,39 @@ class ServerJobTests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(http.server_close)
         self.addCleanup(http.shutdown)
-        with patch.object(self, 'http', http):
+        return patch.object(self, 'http', http)
+
+    def test_invalid_render_arguments_do_not_enqueue_a_default_full_song(self):
+        m = self.manager()
+        route = '/api/projects/' + self.project.name
+        clip = {'start':.25, 'end':.75, 'fps':24, 'width':640, 'height':360, 'mode':'presentation'}
+        base = {'base_revision':'r000000', 'edits':[]}
+        with self.queued_http(m):
+            self.token = self.request('/api/bootstrap')[1]['token']
+            for invalid in [{'options':clip}, {'strat':.2}, {'width':321}, {'start':.5,'end':.1}]:
+                self.assertEqual(self.request(route+'/renders',invalid)[0],400)
+                self.assertEqual(self.request(route+'/previews',{**base, **invalid})[0],400)
+            self.assertEqual(self.request(route+'/renders', {'revision':''})[0],400)
+            self.assertEqual(self.request(route+'/previews', {**base,'base_revision':None})[0],400)
+            self.assertEqual(m.list(), [])
+            self.assertFalse(list(self.project.glob('previews/*/snapshot.json')))
+            code, job, _ = self.request(route+'/renders', clip)
+            self.assertEqual(code, 202)
+            self.assertEqual(job['payload']['options'], clip)
+            self.assertEqual(job['payload']['revision'], 'r000000')
+            code, preview, _ = self.request(route+'/previews', {**base, **clip})
+            self.assertEqual(code, 202, preview)
+            snapshot = store.read_json(self.project/'previews'/preview['payload']['snapshot_id']/'snapshot.json')
+            self.assertTrue(snapshot['options_locked'])
+            self.assertEqual(snapshot['options'], clip)
+            self.assertEqual(preview['payload']['options'], clip)
+            jobs.verify_launch(preview)
+
+    def test_polling_view_and_full_records_are_separate(self):
+        m = self.manager()
+        item = m.submit('render', {'project_id':self.project.name, 'revision':'r000000', 'options':{}})
+        m.cancel(item['id'])
+        with self.queued_http(m):
             status, full, _ = self.request('/api/jobs')
             self.assertEqual(status, 200)
             self.assertEqual(full['jobs'], m.list())

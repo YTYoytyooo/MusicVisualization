@@ -7,7 +7,7 @@ import secrets
 from urllib.parse import urlparse, parse_qs, unquote
 from .store import (ROOT, DEFAULT_PROJECTS, list_projects, load_project, load_revision,
                     read_json, resolve_project, save_revision, project_lock)
-from .pipeline import (timeline_payload, validate_render_options, validate_preview,
+from .pipeline import (RENDER_FIELDS, timeline_payload, validate_render_options, validate_preview,
                        cached_visual_plan, planning_key)
 from .jobs import JobManager, validate_consumer, validate_consumer_seq
 from .paths import WORKSPACE, WEB_ROOT
@@ -338,26 +338,27 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                             self.json_response({'error': '当前服务未启动任务队列'}, 503)
                             return
                         from .pipeline import create_preview_snapshot
-                        option_keys = {'mode', 'fps', 'width', 'height', 'start', 'end'}
-                        if set(body) - (option_keys | {'base_revision', 'edits', 'smoothing', 'edit_id', 'motion', 'motion_edit_id','source_system'}):
-                            raise ValueError('局部预览含未知参数；上下文范围固定为前后 2 秒')
+                        if set(body) - (RENDER_FIELDS | {'base_revision', 'edits', 'smoothing', 'edit_id', 'motion', 'motion_edit_id','source_system'}):
+                            raise ValueError('局部预览含未知参数。请直接填写起止时间、尺寸和帧率，不要嵌套 options。')
+                        if not body.get('base_revision'):
+                            raise ValueError('请选择已保存的基础修订')
                         snapshot = create_preview_snapshot(path, body['base_revision'], body['edits'],
                                                            smoothing=body.get('smoothing'), edit_id=body.get('edit_id'),
                                                            source_system=body.get('source_system'),
+                                                           options={k:body[k] for k in RENDER_FIELDS if k in body},
                                                            **{k:body[k] for k in ('motion','motion_edit_id') if k in body})
-                        requested = dict(snapshot['options'])
-                        requested.update({k: body[k] for k in option_keys if k in body})
-                        options = validate_render_options(load_project(path), requested)
                         job = manager.submit('preview', {'project_id': parts[2],
-                                             'snapshot_id': snapshot['id'], 'options': options})
+                                             'snapshot_id': snapshot['id'], 'options': snapshot['options']})
                         self.json_response(job, 202)
                     elif parts[3] == 'renders':
                         if manager is None:
                             self.json_response({'error': '当前服务未启动任务队列'}, 503)
                             return
                         p = load_project(path)
+                        if 'revision' in body and not body['revision']:
+                            raise ValueError('请指定有效的修订编号，或省略 revision 使用当前修订')
                         revision = load_revision(path, body.get('revision'))
-                        options = validate_render_options(p, body)
+                        options = validate_render_options(p, {k:v for k,v in body.items() if k != 'revision'})
                         self.json_response(manager.submit('render', {'project_id': parts[2], 'revision': revision['id'], 'options': options}), 202)
                     else:
                         self.json_response({'error': 'Not found'}, 404)

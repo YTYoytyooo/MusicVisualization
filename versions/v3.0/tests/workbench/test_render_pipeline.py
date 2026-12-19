@@ -197,6 +197,26 @@ class RenderPipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '驱动模型身份'):
             pipeline.render_preview(path, saved['id'])
 
+    def test_preview_locks_http_settings_and_honors_older_overrides(self):
+        path = self.project()
+        base = store.load_revision(path)['id']
+        clip = {'start': .15, 'end': .35}
+        with patch.object(pipeline, 'render', return_value={'status':'captured'}) as render:
+            locked = pipeline.create_preview_snapshot(path, base, [], options=clip)
+            with self.assertRaisesRegex(ValueError, '冻结快照'):
+                pipeline.render_preview(path, locked['id'], {'start': 0.})
+            render.assert_not_called()
+            pipeline.render_preview(path, locked['id'], clip)
+            self.assertEqual(render.call_args.kwargs['options'],locked['options'])
+            default = pipeline.create_preview_snapshot(path, base, [], options={})
+            self.assertEqual(default['options']['end'], 1.1)
+            with self.assertRaisesRegex(ValueError, '冻结快照'):
+                pipeline.render_preview(path, default['id'], clip)
+            legacy = pipeline.create_preview_snapshot(path, base, [])
+            self.assertNotIn('options_locked', legacy)
+            pipeline.render_preview(path, legacy['id'], clip)
+            self.assertEqual(render.call_args.kwargs['options'],{**legacy['options'], **clip})
+
     def test_render_uses_saved_driver_and_submits_exact_frame_values(self):
         path = self.project()
         original = store.load_revision(path)
