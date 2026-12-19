@@ -520,7 +520,31 @@
       return channels.get(channel);
     };
   }
-  return {validateEdits, emotionPreview, emotionAt, sourcePreview, visualPreview, ease, weightAt, applyEdits, visualAt, roundEven, plotIndices,validateSmoothing,smoothSource,sourceClock,createExtentCache,
+  // Keep both endpoints, reducing label count before sacrificing precision.
+  // Axis marks always stay on the true clock, even where their text is inset.
+  function timeTicks(start, end, left, right, clock, measure) {
+    for (let divisions = 4; divisions >= 1; divisions--) {
+      const ticks = Array.from({length: divisions + 1}, (_, i) => ({
+        x: left + (right - left) * i / divisions,
+        text: clock(start + (end - start) * i / divisions)
+      }));
+      if (new Set(ticks.map(t => t.text)).size < ticks.length) continue;
+      // Remove only a common zero suffix. Never cut off seconds or a nonzero digit.
+      const trim = ['.000', '00', '0'].find(tail => ticks.every(t => t.text.endsWith(tail)));
+      let previous = -Infinity;
+      const fits = ticks.every(t => {
+        if (trim) t.text = t.text.slice(0, -trim.length);
+        const width = measure(t.text);
+        t.labelX = Math.max(left - 8, Math.min(t.x - width / 2, right + 8 - width));
+        if (t.labelX - previous < 10 || t.labelX + width > right + 8) return false;
+        previous = t.labelX + width;
+        return true;
+      });
+      if (fits) return ticks;
+    }
+    return [];
+  }
+  return {validateEdits, emotionPreview, emotionAt, sourcePreview, visualPreview, ease, weightAt, applyEdits, visualAt, roundEven, plotIndices,validateSmoothing,smoothSource,sourceClock,createExtentCache,timeTicks,
     visualValidationTimes: (plan, durationUs, edits) => {
       integer(durationUs, 'duration_us', 1);
       validatePlan(plan, durationUs);

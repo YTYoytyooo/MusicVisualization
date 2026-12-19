@@ -1991,6 +1991,10 @@
     }
     const duration = state.data.project.duration || t.times[t.times.length - 1] || 1;
     const left = 52, right = w - 15, plotWidth = right - left;
+    const range = viewRange();
+    ctx.font = "11px sans-serif";
+    const ticks = StudioTimeline.timeTicks(range.start, range.end, left, right, clock,
+      text => ctx.measureText(text).width);
     const comparisons=comparisonCurves();
     $("display-legend").hidden=!state.displayWindow;
     if(state.displayWindow&&!state.displayReference){
@@ -2083,10 +2087,9 @@
       }
       ctx.restore();
       ctx.fillStyle = "#a3b2c9";
-      for (let n = 0; n < 5; n++) {
-        const tx = left + plotWidth * n / 4;
-        const range=viewRange(),time=range.start+range.span*n/4;
-        ctx.fillText(clock(time).slice(0,range.span<10?8:5), Math.min(w - 40, tx - 12), bottom + 17);
+      for (const tick of ticks) {
+        ctx.fillRect(Math.round(tick.x), bottom + 1, 1, 4);
+        ctx.fillText(tick.text, tick.labelX, bottom + 17);
       }
     }
     readEmotion(t);
@@ -2629,7 +2632,7 @@
   $("pan-right").onclick=run(()=>{const r=viewRange();setViewport(r.start+r.span*.5,r.end+r.span*.5);});
   $("view-full").onclick=run(()=>setViewport(0,state.data.project.duration));
   $("locate-edit").onclick=run(locateEdit);
-  $("view-apply").onclick=run(()=>setViewport(Number($("view-start").value),Number($("view-end").value)));
+  $("view-apply").onclick=run(()=>setViewport($("view-start").valueAsNumber,$("view-end").valueAsNumber));
   $("axis-lock").onchange=()=>{state.axisLocked=$("axis-lock").checked;drawTimeline();};
   $("apply-smoothing").onclick=run(async()=>{
     const config={enabled:$("smoothing-enabled").checked,window_seconds:Number($("smoothing-window").value)};
