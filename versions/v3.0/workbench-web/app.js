@@ -1258,6 +1258,11 @@
     }
   }
   async function loadProject(id, revision) {
+    // A short output may end far from the current edit. The entire song owns
+    // the cursor, unless a player was actively advancing it at the handoff.
+    const owner=state.playback;
+    const position=owner&&!owner.media.paused&&!owner.media.seeking&&owner.media.src===owner.src
+      ?owner.media.currentTime+(owner.id==="video"?videoOffset():0):state.time;
     const serial = ++state.loadSerial;
     state.loading = true;
     state.motionSeq++;clearTimeout(state.motionTimer);
@@ -1286,7 +1291,7 @@
       releaseDraftLock();
       state.draftSession++;
       draftStorageWarning();
-      const changedProject=state.data?.project.id!==data.project.id;
+      const sameRecording=StudioWorkbenchState.sameRecording(state.data?.project,data.project);
       state.data = data;
       // Reveal the editor before measuring canvas widths on the first load.
       document.body.classList.add("has-project");
@@ -1315,9 +1320,11 @@
       try { state.preview = state.confirmedPreview = localEmotion(state.edits); } catch { /* Read-only view remains available. */ }
       state.undoStack = []; state.redoStack = [];
       cancelEditing();
-      state.time = 0;
+      state.time = sameRecording ? position : 0;
       $("loop-enabled").checked=false;
-      if(changedProject){
+      if(!sameRecording){
+        state.selectedRender=null;
+        state.viewport={start:0,end:data.project.duration};
         state.showAB=false;
         $("loop-a").value=0;$("loop-b").value=Math.min(10,data.project.duration);
         $("render-form").elements.start.value="0";$("render-form").elements.end.value="";
@@ -1325,14 +1332,14 @@
       for(const input of [$("loop-a"),$("loop-b"),$("render-form").elements.start,$("render-form").elements.end])
         input.max=data.project.duration;
       updateAudition();
-      state.viewport={start:0,end:data.project.duration};state.axisCache={};
+      state.axisCache={};
       updateViewportLabel();
       state.compare=null;
       $("compare-video").pause();$("compare-video").removeAttribute("src");
       $("compare-enabled").checked=false;
       updateComparison();
-      $("playhead").value = "0";
-      $("clock").textContent = clock(0);
+      $("playhead").value = state.time.toFixed(3);
+      $("clock").textContent = clock(state.time);
       state.lastPlayer="audio";
       $("transport-total").textContent=" / "+clock(data.project.duration);
       $("project-title").textContent = data.project.name || id;
@@ -1345,19 +1352,19 @@
         select.append(o);
       }
       select.value = data.revision.id;
-      state.mediaSeeks.clear($("audio"));
       state.editingTime=false;
-      audioRecovery.reset();
-      $("audio").preload="metadata";
-      $("audio").src = "/media/" + urlId(id) + "/audio";
+      const audio=$("audio"), src="/media/" + urlId(id) + "/audio";
+      if(!sameRecording||audio.error||audio.getAttribute("src")!==src){
+        state.mediaSeeks.clear(audio);
+        audioRecovery.reset();
+        audio.preload="metadata";
+        audio.src=src;
+      }
       $("playhead").max = data.project.duration;
       renderEdits();
-      renderOutputs();
-      // A retained video keeps its playback position when viewing another revision.
-      // Keep curve readouts on that same absolute song time instead of resetting to zero.
-      if (state.selectedRender && $("video").readyState >= 1)
-        seek($("video").currentTime + videoOffset(), "video");
-      drawTimeline();
+      renderOutputs(sameRecording);
+      if(sameRecording)seek(position,undefined,true);
+      else drawTimeline();
       // The response includes the project head even when viewing an old
       // revision. Keep the sidebar current without a second bootstrap.
       const summary=state.projects.find(p=>p.id===id);
@@ -1396,7 +1403,8 @@
     const matching = completed.filter(r => r.revision === revisionId());
     const r = completed.find(r=>r.id===state.selectedRender?.id) || matching[matching.length - 1] || completed[completed.length - 1];
     select.value = r ? r.id : "";
-    if(state.selectedRender?.id!==r?.id || !$("video").getAttribute("src"))selectRender(select.value, preservePosition);
+    if(!r||state.selectedRender?.id!==r.id||$("video").src!==safeMediaUrl(r.video_url))
+      selectRender(select.value, preservePosition);
     else {
       state.selectedRender=r;
       renderDownloadLinks();

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from tools.train_next_v2.v3_workbench.studio import server, store
 
 
-def fixture(root):
+def fixture(root, name='Browser regression'):
     audio = root / 'source.wav'
     with wave.open(str(audio), 'wb') as stream:
         stream.setnchannels(1)
@@ -28,7 +28,7 @@ def fixture(root):
     mask = np.ones((24, 2), dtype=bool)
     mask[3, 0] = False
     return store.create_project(
-        root / 'works', 'Browser regression', audio, None, None,
+        root / 'works', name, audio, None, None,
         {'duration': 12., 'tempo': 120., 'beat_times': (np.arange(24) * .5).tolist()},
         systems={'b01': dict(values=np.tile([.1, .2], (24, 1)), mask=mask,
                              times_us=np.arange(24) * 500000, step_us=500000,
@@ -67,6 +67,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=base) as tmp, patch.object(
             server, 'source_catalog', return_value={'analyses': [], 'library': [], 'v2_projects': []}):
         project = fixture(Path(tmp))
+        other = fixture(Path(tmp), 'Independent project using the same audio')
         originals = [project / 'audio.wav', project / 'analysis/b01_raw.npz',
                      project / 'revisions/r000000/revision.json']
         hashes = [store.digest(path) for path in originals]
@@ -76,13 +77,15 @@ def main():
             try:
                 subprocess.run(
                     [node, HERE / 'browser_smoke.cjs', str(http.server_port),
-                     str(args.chrome.resolve()) if args.chrome else '', shots],
+                     str(args.chrome.resolve()) if args.chrome else '', shots, project.name, other.name],
                     cwd=ROOT, check=True, timeout=120,
                     env=dict(os.environ, TEMP=tmp, TMP=tmp, TMPDIR=tmp))
             finally:
                 http.shutdown()
                 thread.join()
         check_revisions(project)
+        if store.load_revision(other)['id'] != 'r000000':
+            raise AssertionError('Unrelated project changed')
         if hashes != [store.digest(path) for path in originals]:
             raise AssertionError('Original audio, raw arrays or first revision changed')
         print('PASS: actual saved values, parent links and unchanged source hashes')

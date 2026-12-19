@@ -139,6 +139,14 @@
       }
     };
   }
+  function sameRecording(previous,next){
+    return Boolean(previous?.id&&previous.id===next?.id&&
+      typeof previous.audio_sha256==="string"&&/^[a-f0-9]{64}$/i.test(previous.audio_sha256)&&
+      previous.audio_sha256===next.audio_sha256&&
+      Number.isSafeInteger(previous.duration_us)&&previous.duration_us>0&&
+      previous.duration_us===next.duration_us&&Number.isFinite(next.duration)&&previous.duration===next.duration&&
+      Math.round(next.duration*1e6)===next.duration_us);
+  }
   function createMediaSeeks(){
     const pending=new WeakMap();
     return {
@@ -247,5 +255,5 @@
       throw new Error('无法保存本地草稿，已阻止切换。请保存为正式修订，或修复浏览器存储后重试。');
     return true;
   }
-  return {writeDraft,draftCopies,otherRevisionDrafts,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createJobUpdates,createProjectRequestQueue,createMediaSeeks,watchAudioSeek,outputFrames,outputDownloads,describeOutput,prepareSwitch};
+  return {writeDraft,draftCopies,otherRevisionDrafts,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createJobUpdates,createProjectRequestQueue,sameRecording,createMediaSeeks,watchAudioSeek,outputFrames,outputDownloads,describeOutput,prepareSwitch};
 });

@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const {chromium} = require("playwright");
-const [port, chrome, screenshots] = process.argv.slice(2);
+const [port, chrome, screenshots, primary, secondary] = process.argv.slice(2);
 assert.match(port, /^\d+$/);
 const origin = "http://127.0.0.1:" + port;
 const shot = (page, name) => screenshots && page.screenshot({
@@ -53,7 +53,11 @@ async function workflow(browser) {
     if (interruptAudio) firstPage = page;
     page.on("pageerror", e => errors.push(e.message));
     await page.goto(origin, {waitUntil: "domcontentloaded"});
+    await page.locator("#project-list .active").waitFor();
+    if (await page.locator("#project-list .active").getAttribute("data-project-id") !== primary)
+      await page.locator('[data-project-id="' + primary + '"]').click();
     await ready(page, revision);
+    assert.equal(await page.locator("#project-list .active").getAttribute("data-project-id"), primary);
     return page;
   }
   const a = await open("r000000", true), b = await open("r000000");
@@ -87,6 +91,11 @@ async function workflow(browser) {
   await edit(a, .34);
   await edit(b, -.23);
   await a.bringToFront();
+  await a.locator("#view-start").fill("4.1");
+  await a.locator("#view-end").fill("4.7");
+  await a.locator("#view-apply").click();
+  await a.locator("#playhead").fill("4.25");
+  await a.locator("#playhead").press("Tab");
   await a.locator("#save-revision").click();
   await a.locator("#save-recovery").waitFor({state: "visible"});
   assert.match(await a.locator("#save-recovery").innerText(), /r000001/);
@@ -97,6 +106,10 @@ async function workflow(browser) {
   assert.deepEqual(writes, ["r000000"]);
   assert.equal(await a.locator("#loop-a").inputValue(), "8.2");
   assert.equal(await a.locator("#loop-b").inputValue(), "8.3");
+  assert.equal(await a.locator("#view-start").inputValue(), "4.100");
+  assert.equal(await a.locator("#view-end").inputValue(), "4.700");
+  assert.equal(await a.locator("#playhead").inputValue(), "4.250");
+  assert.equal(await a.locator("#value-V").textContent(), "V 0.340");
   await b.bringToFront();
   await b.locator("#save-revision").click();
   await b.waitForFunction(() => document.querySelector("#notice").textContent.includes("版本已变化"));
@@ -117,6 +130,18 @@ async function workflow(browser) {
   await restored.locator("#action-accept").click();
   await ready(restored, "r000002");
   assert.deepEqual(writes, ["r000000", "r000000", "r000001"]);
+  await restored.locator("#view-start").fill("5");
+  await restored.locator("#view-end").fill("7");
+  await restored.locator("#view-apply").click();
+  await restored.locator("#playhead").fill("6.3");
+  await restored.locator("#playhead").press("Tab");
+  await restored.locator("#project-toggle").click();
+  await restored.locator('[data-project-id="' + secondary + '"]').click();
+  await ready(restored, "r000000");
+  assert.equal(await restored.locator("#project-list .active").getAttribute("data-project-id"), secondary);
+  assert.equal(Number(await restored.locator("#playhead").inputValue()), 0);
+  assert.equal(Number(await restored.locator("#view-start").inputValue()), 0);
+  assert.equal(Number(await restored.locator("#view-end").inputValue()), 12);
   assert.deepEqual(errors, []);
   await ctx.close();
   console.log("PASS: independent gaps, A/B frames, read retry, conflicting edits and mobile draft recovery");
