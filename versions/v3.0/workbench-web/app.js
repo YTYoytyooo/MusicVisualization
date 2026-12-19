@@ -1006,7 +1006,7 @@
       const option=node("option",state.sourceSystem);option.value=state.sourceSystem;select.append(option);
     }
     select.value=state.sourceSystem;
-    $("driver-state").textContent="作品驱动："+state.sourceSystem+" · 每个修订单独保存；下方对照勾选仅影响显示。";
+    $("driver-state").textContent="当前驱动为 "+state.sourceSystem+"，跟随修订保存。下方勾选仅影响曲线显示。";
     const status=systems.find(system=>system.id===state.sourceSystem)?.prediction_status;
     const verified=status?.evidence==="verified_frozen_record";
     let title="预测状态未确认",detail="缺少或无法核对该模型的状态凭证；不表示已验证或已校准。";
@@ -1146,6 +1146,9 @@
       state.draftSession++;
       draftStorageWarning();
       state.data = data;
+      // Reveal the editor before measuring canvas widths on the first load.
+      document.body.classList.add("has-project");
+      if (!document.activeElement?.closest("#project-library form")) setLibraryOpen(false);
       state.sourceSystem=data.revision.source_system||data.project.source_system||data.systems?.[0]?.id||"B01";
       state.displayReference=null;state.displayWindow=0;
       try{const saved=Number(localStorage.getItem("musicvisualization-v3:view:"+id));if([0,.5,1,2].includes(saved))state.displayWindow=saved;}catch{}
@@ -1225,6 +1228,8 @@
     const select = $("render-select");
     const completed = (state.data.renders || []).filter(r =>
       r.video_url && ["success", "succeeded", "completed", "complete", "done"].includes(String(r.status).toLowerCase()));
+    $("video-panel").hidden=!completed.length;
+    $("video-empty").hidden=Boolean(completed.length);
     select.replaceChildren(node("option", completed.length ? "选择生成结果" : "尚无生成视频"));
     select.firstChild.value = "";
     for (const r of completed) {
@@ -1277,7 +1282,7 @@
     state.deferredVideoSeek=Boolean(r && preservePosition);
     const src = r && safeMediaUrl(r.video_url);
     video.hidden = !src;
-    $("video-empty").hidden = Boolean(src);
+    $("video-stage").hidden = !src;
     if (src) video.src = src;
     else { video.removeAttribute("src"); video.load(); }
     renderDownloadLinks();
@@ -2227,6 +2232,17 @@
     seek(Number($("motion-start").value));
     motionInput();
   });
+  const libraryWidth=window.matchMedia("(max-width:700px)");
+  function setLibraryOpen(open) {
+    const visible=!libraryWidth.matches || open;
+    // Keep a focused control reachable when a phone project is opened.
+    if(!visible && $("project-library").contains(document.activeElement))
+      $("project-toggle").focus({preventScroll:true});
+    $("project-library").hidden=!visible;
+    $("project-toggle").setAttribute("aria-expanded",String(visible));
+  }
+  $("project-toggle").onclick=()=>setLibraryOpen($("project-library").hidden);
+  libraryWidth.addEventListener("change",()=>setLibraryOpen(!state.data||$("project-library").contains(document.activeElement)));
   $("project-search").oninput=renderProjects;
   $("jobs-scope").onchange=()=>{state.jobsExpanded=false;pollJobs();};
   $("jobs-more").onclick=()=>{state.jobsExpanded=!state.jobsExpanded;pollJobs();};

@@ -7,10 +7,14 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header class="topbar"><div><span class="brand-mark">V3</span><strong>MusicVisualization <span>完整制作工作台</span></strong></div><span class="local-label">研究模型 · 本地制作 · 不训练新模型</span></header>
+  <header class="topbar">
+    <div><span class="brand-mark">V3</span><strong>MusicVisualization <span>音乐制作工作台</span></strong></div>
+    <span class="local-label">本地制作 · 研究模型</span>
+    <button id="project-toggle" type="button" aria-controls="project-library" aria-expanded="true">项目与导入</button>
+  </header>
   <div id="notice" role="status" aria-live="polite" hidden></div>
   <div class="workspace">
-    <aside class="sidebar">
+    <aside id="project-library" class="sidebar" aria-label="项目与导入">
       <div class="section-heading"><h2>音乐项目</h2><button id="refresh-projects" class="quiet">刷新</button></div>
       <label class="project-search">查找项目<input id="project-search" type="search" placeholder="搜索项目名称…" autocomplete="off"></label>
       <nav id="project-list" aria-label="音乐项目"><p class="muted">正在连接本地服务…</p></nav>
@@ -38,34 +42,54 @@
     </aside>
     <main>
       <nav class="workflow" aria-label="工作流程"><span><b>01</b> 导入音乐</span><span><b>02</b> 分析与规划</span><span><b>03</b> 调整数值</span><span><b>04</b> 预览与导出</span></nav>
-      <section class="project-header"><div><p class="eyebrow">EDITABLE MUSIC VISUALIZATION</p><h1 id="project-title">选择或建立一个音乐项目</h1><p id="project-meta" class="muted">一次分析，反复调整。每个输出都保留自己的修订版本。</p></div><div class="revision-controls"><label>查看修订<select id="revision-select" disabled></select></label><span id="draft-state" class="badge">尚未选择项目</span></div></section>
+      <section class="project-header"><div><h1 id="project-title">选择或建立一个音乐项目</h1><p id="project-meta" class="muted">在「项目与导入」中选择音乐，或打开已有项目。分析完成后即可在时间线上编辑。</p></div><div class="revision-controls"><label>查看修订<select id="revision-select" disabled></select></label><span id="draft-state" class="badge">尚未选择项目</span></div></section>
       <div id="draft-storage-warning" class="draft-warning" role="alert" hidden></div>
       <fieldset id="draft-recovery" aria-label="本地草稿恢复" hidden></fieldset>
       <section class="card model-controls">
-        <div class="model-driver"><label>作品驱动模型<select id="source-system" disabled></select></label><p id="driver-state" class="hint">此选择决定画面驱动和正式输出；对照曲线仅用于查看。</p></div>
-        <div id="prediction-status" class="prediction-status" role="status" aria-live="polite" aria-atomic="true"><strong id="prediction-status-title">预测状态待确认</strong><p id="prediction-status-detail">选择项目后显示此驱动模型的研究与校准状态。</p><p class="hint">原始预测只读；人工修改单独保存。显示平滑不等于校准，也不代表预测精度提高。</p></div>
-        <details class="model-reference"><summary>原始曲线对照与模型说明</summary><fieldset><legend>显示原始对照曲线（不改变画面驱动）</legend><div id="comparison-systems" class="comparison-toggles"></div></fieldset><p class="hint">模型仍处于研究状态，制作功能补全不表示精度已超过 V2。紧张度没有独立监督；声学测量不当作情绪真值。</p></details>
+        <div class="model-driver">
+          <label>作品驱动模型<select id="source-system" aria-describedby="driver-state" disabled></select></label>
+        </div>
+        <div id="prediction-status" class="prediction-status" role="status" aria-live="polite" aria-atomic="true"><strong id="prediction-status-title">预测状态待确认</strong><p id="prediction-status-detail">选择项目后显示此驱动模型的研究与校准状态。</p></div>
+        <details class="model-reference"><summary>原始曲线对照与模型说明</summary>
+          <p id="driver-state" class="hint">此选择决定画面驱动和正式输出。对照曲线仅用于查看。</p>
+          <fieldset><legend>显示原始对照曲线（不改变画面驱动）</legend><div id="comparison-systems" class="comparison-toggles"></div></fieldset><p class="hint">原始预测只读，人工修改单独保存。显示平滑不会校准预测或提升模型精度。紧张度缺少独立监督，声学测量不作为情绪真值。</p></details>
       </section>
       <div id="editor" class="editor disabled" aria-disabled="true" aria-busy="false" inert>
-        <nav class="editor-shortcuts" aria-label="工作区快捷跳转"><span>快速定位</span><a href="#timeline-section">情绪曲线</a><a href="#editor-inspector">调整参数</a><a href="#output-controls">保存与输出</a></nav>
+        <nav class="editor-shortcuts" aria-label="工作区快捷跳转"><span>快速定位</span><a href="#timeline-section">情绪曲线</a><a href="#editor-inspector">调整参数</a><a href="#output-controls">保存与输出</a><a href="#jobs-section">任务</a></nav>
         <div class="center-column">
-          <section class="card media-card"><div class="section-heading"><h2>视频 / 音频预览</h2><select id="render-select" aria-label="选择已生成的视频"><option value="">尚无生成视频</option></select></div>
-            <div class="video-stage"><video id="video" controls preload="metadata" hidden></video><div id="video-empty"><div class="empty-symbol">♫</div><h3>让音乐成为可编辑的画面</h3><p>先调整曲线，再保存修订并生成视频。</p><p class="hint">曲线预览即时更新；已有视频不会随草稿自动变化。</p></div></div>
+          <section class="card audio-card" aria-label="原曲与定位">
+            <div class="audio-line">
+              <span class="audio-label">原曲</span>
+              <audio id="audio" aria-label="整首原曲" controls preload="metadata"></audio>
+              <span id="clock">00:00.000</span>
+            </div>
+            <div class="transport">
+              <label>定位（秒）<input id="playhead" type="number" min="0" step="0.001" value="0" aria-label="当前时间（秒）"></label>
+              <button id="use-playhead" class="quiet">将此时间填入编辑器</button>
+              <span id="video-empty" class="hint">保存修订后可生成视频</span>
+            </div>
+          </section>
+          <section id="video-panel" class="card media-card" hidden>
+            <div class="section-heading"><h2>视频预览</h2><select id="render-select" aria-label="选择已生成的视频"><option value="">尚无生成视频</option></select></div>
+            <div id="video-stage" class="video-stage" hidden><video id="video" controls preload="metadata" hidden></video></div>
             <p id="video-version" class="video-version">没有已生成视频</p>
             <div class="comparison-controls"><label class="check-label"><input id="compare-enabled" type="checkbox">与已有原版 / 参考视频同步对比</label><select id="compare-render" aria-label="选择原版参考视频"><option value="">选择已有参考视频</option></select></div>
             <div id="comparison-panel" hidden><p class="eyebrow">REFERENCE · 原版 / 参考画面</p><video id="compare-video" preload="metadata" muted></video><div class="comparison-controls"><button id="compare-play" class="quiet">同步播放</button><button id="compare-pause" class="quiet">暂停两侧</button><label>声音来自<select id="compare-sound"><option value="modified">修改版（上方）</option><option value="reference">参考版（下方）</option></select></label></div><p id="compare-status" class="hint">请选择已生成的参考视频；按歌曲绝对时间同步，仅播放一侧声音。</p></div>
-            <audio id="audio" controls preload="metadata"></audio>
-            <div class="transport"><label>当前时间（秒）<input id="playhead" type="number" min="0" step="0.001" value="0"></label><span id="clock">00:00.000</span><button id="use-playhead" class="quiet">将此时间填入编辑器</button></div>
           </section>
           <section id="timeline-section" class="card timeline-card" tabindex="-1"><div class="section-heading"><h2>情绪时间线</h2><div class="legend"><span class="raw">原始预测</span><span id="baseline-legend" class="baseline" hidden>制作平滑基线</span><span class="effective">生效修订</span><span id="display-legend" class="display-smooth" hidden>显示平滑参考</span></div></div>
-            <label class="display-smoothing-control">仅查看：原始曲线平滑参考<select id="display-smoothing"><option value="0">关闭</option><option value="0.5">0.5 秒</option><option value="1">1 秒</option><option value="2">2 秒</option></select><span class="hint">只增加参考线，不更改草稿、人工目标或视频。右侧“制作基线平滑”才影响作品。</span></label>
             <div class="timeline-tools" role="toolbar" aria-label="时间线视图"><button id="zoom-in" class="quiet" title="围绕播放头放大">＋ 放大</button><button id="zoom-out" class="quiet">− 缩小</button><button id="pan-left" class="quiet" aria-label="向前平移">←</button><button id="pan-right" class="quiet" aria-label="向后平移">→</button><button id="locate-edit" class="quiet">定位修改</button><button id="view-full" class="quiet">返回全曲</button><label class="check-label"><input id="axis-lock" type="checkbox">锁定纵轴</label></div>
             <div class="view-range"><label>可见起点（秒）<input id="view-start" type="number" min="0" step="0.1" value="0"></label><label>可见终点（秒）<input id="view-end" type="number" min="0" step="0.1"></label><button id="view-apply" class="quiet">定位范围</button><span id="viewport-state" class="hint">全曲视图</span></div>
-            <p class="hint">缩放与平移仅改变视图，不改动音乐或数值。点击波形跳转；拖动黄色关键帧调整时间与目标值，松开后校验。也可在右侧精确输入。</p><div class="plot-wrap"><canvas id="waveform" height="76" aria-label="音频波形，点击跳转"></canvas><span class="plot-marker" aria-hidden="true" hidden></span></div><div class="plot-wrap"><canvas id="overview" height="58" aria-label="整曲概览，拖动选择可见范围"></canvas><span class="plot-marker" aria-hidden="true" hidden></span></div><p class="hint">原始与修订共用刻度。已校验草稿自动保存到本机；重新打开可选择恢复。缺失维度保留空白。</p><div class="plot-wrap"><canvas id="timeline" height="310" aria-label="Valence 和 Arousal 时间曲线，拖动黄色关键帧编辑"></canvas><span class="plot-marker" aria-hidden="true" hidden></span></div><div id="point-values" class="point-values" role="group" aria-label="当前时刻的情绪值">
+            <p class="hint">点击波形定位，拖动概览缩放。拖动黄色关键帧调整时间与数值，松开后自动校验。</p>
+            <div class="plot-wrap"><canvas id="waveform" height="76" aria-label="音频波形，点击跳转"></canvas><span class="plot-marker" aria-hidden="true" hidden></span></div>
+            <div class="plot-wrap"><canvas id="overview" height="58" aria-label="整曲概览，拖动选择可见范围"></canvas><span class="plot-marker" aria-hidden="true" hidden></span></div>
+            <div class="plot-wrap"><canvas id="timeline" height="310" aria-label="Valence 和 Arousal 时间曲线，拖动黄色关键帧编辑"></canvas><span class="plot-marker" aria-hidden="true" hidden></span></div><div id="point-values" class="point-values" role="group" aria-label="当前时刻的情绪值">
               <span id="value-time">00:00.000</span>
               <span><strong id="value-V">V —</strong><span id="source-V">原始 —</span></span>
               <span><strong id="value-A">A —</strong><span id="source-A">原始 —</span></span>
-            </div><div class="field-row"><label>A 点（秒）<input id="loop-a" type="number" min="0" step="0.001" value="0"></label><label>B 点（秒）<input id="loop-b" type="number" min="0" step="0.001" value="10"></label><label class="check-label"><input id="loop-enabled" type="checkbox">A/B 循环</label></div><p id="acoustic-readout" class="hint">声学属性单独显示，不参与 V/A 标签定义。</p><details><summary>声学属性原始曲线</summary><canvas id="acoustic-timeline" height="180" aria-label="RMS 与频谱重心声学曲线"></canvas><p class="hint">音频 RMS / dBFS 表示声学强度，频谱重心（Hz）表示频谱分布；不等同于心理唤醒或效价。</p></details></section>
+            </div>
+            <p class="hint">同一维度的原始值与修订值共用刻度，缺失处留空。通过校验的草稿保存在本机，可重新打开恢复。</p>
+            <label class="display-smoothing-control">显示平滑参考<select id="display-smoothing"><option value="0">关闭</option><option value="0.5">0.5 秒</option><option value="1">1 秒</option><option value="2">2 秒</option></select><span class="hint">仅加一条参考线，不改变输出。要调整作品，请使用「制作基线平滑」。</span></label>
+            <div class="field-row"><label>A 点（秒）<input id="loop-a" type="number" min="0" step="0.001" value="0"></label><label>B 点（秒）<input id="loop-b" type="number" min="0" step="0.001" value="10"></label><label class="check-label"><input id="loop-enabled" type="checkbox">A/B 循环</label></div><p id="acoustic-readout" class="hint">声学属性单独显示，不参与 V/A 标签定义。</p><details><summary>声学属性原始曲线</summary><canvas id="acoustic-timeline" height="180" aria-label="RMS 与频谱重心声学曲线"></canvas><p class="hint">音频 RMS / dBFS 表示声学强度，频谱重心（Hz）表示频谱分布；不等同于心理唤醒或效价。</p></details></section>
           <section class="card"><div class="section-heading"><h2>人工修改记录</h2><div class="history-toolbar" role="toolbar" aria-label="草稿历史"><button id="undo-draft" class="quiet" disabled title="撤销：Ctrl/Cmd+Z（输入框外）">↶ 撤销</button><button id="redo-draft" class="quiet" disabled title="重做：Ctrl/Cmd+Shift+Z 或 Ctrl+Y（输入框外）">↷ 重做</button><button id="reset-draft" class="quiet">恢复当前修订</button></div></div><p id="history-state" class="hint" aria-live="polite">最多保留 50 步已校验操作；切换项目或修订后清空。</p><div id="edits-list" class="edits-list"><p class="muted">没有人工修改，保留模型原始预测。</p></div></section>
           <section class="card visual-card"><div class="section-heading"><h2>视觉参数时间线</h2><select id="visual-field" aria-label="视觉曲线字段"></select></div><p id="visual-plan-state" class="hint">选择视觉字段后计算真实 MCTS 规划基线；准备前不显示模拟数据。</p><div class="plot-wrap"><canvas id="visual-timeline" height="190" aria-label="真实视觉规划与人工修订曲线"></canvas><span class="plot-marker" aria-hidden="true" hidden></span></div><p class="hint">灰线：自动规划基线；绿线：人工修订结果。情绪临时变化时，旧基线不用于预测新的视觉曲线。</p></section>
           <section class="card motion-card"><div class="section-heading"><h2>粒子运动轨道</h2><span class="mini-tag">独立运动层</span></div><p id="motion-plan-state" class="hint" role="status">旧引擎 · 不改变已有运动。</p><div class="plot-wrap"><canvas id="motion-timeline" height="150" aria-label="自动与生效运动轨道，点击跳转歌曲时间"></canvas><span class="plot-marker" aria-hidden="true" hidden></span></div><div id="motion-frame" class="motion-frame">选择多模式引擎后显示真实运动规划。</div><div id="motion-overrides" class="edits-list"></div><p class="hint">上轨为自动模式，下轨为人工覆盖后的模式；混合段显示多个模式权重。轨道与数值即时反馈，不是实时视频渲染。</p></section>
@@ -123,7 +147,7 @@
           </section>
         </aside>
       </div>
-      <section class="card jobs-card"><div class="section-heading"><h2>后台任务</h2><div class="jobs-toolbar"><select id="jobs-scope" aria-label="任务项目筛选"><option value="current">当前项目</option><option value="all">所有项目</option></select><button id="jobs-more" class="quiet" hidden>显示更多</button></div></div><p id="jobs-summary" class="hint">默认显示最近 5 项及所有活动任务；本页可见时每 2 秒刷新。</p><p id="jobs-other-active" class="hint" role="status" hidden></p><p id="jobs-warning" class="danger" role="status" hidden></p><div id="jobs-list"><p class="muted">尚无任务。</p></div></section>
+      <section id="jobs-section" class="card jobs-card" tabindex="-1"><div class="section-heading"><h2>后台任务</h2><div class="jobs-toolbar"><select id="jobs-scope" aria-label="任务项目筛选"><option value="current">当前项目</option><option value="all">所有项目</option></select><button id="jobs-more" class="quiet" hidden>显示更多</button></div></div><p id="jobs-summary" class="hint">默认显示最近 5 项及所有活动任务；本页可见时每 2 秒刷新。</p><p id="jobs-other-active" class="hint" role="status" hidden></p><p id="jobs-warning" class="danger" role="status" hidden></p><div id="jobs-list"><p class="muted">尚无任务。</p></div></section>
       <section class="card jobs-card"><h2>全部输出历史</h2><div id="output-history"><p class="muted">选择项目后显示各修订的输出、范围和状态。</p></div></section>
     </main>
   </div>
