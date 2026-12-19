@@ -16,7 +16,7 @@
     draftSession:0, releaseDraft:null,
     candidatePlans: new Map(), pageId: crypto.randomUUID(), temporaryConsumers: new Set(),consumerSeq:0,
     smoothing: {enabled:false,window_seconds:.5}, savedSmoothing: {enabled:false,window_seconds:.5},
-    viewport: {start:0,end:null}, axisLocked:false, axisCache:{},
+    viewport: {start:0,end:null}, axisLocked:false, axisCache:{}, showAB:false, submittingRender:false,
     compare:null, comparing:false, syncingMedia:false,jobsExpanded:false,
     mediaSeeks:StudioWorkbenchState.createMediaSeeks(),deferredVideoSeek:false,playback:null,
     motion:{engine:"legacy",sensitivity:1,min_hold_seconds:6,transition_seconds:2,overrides:[]},
@@ -44,6 +44,9 @@
   const jobLabels = {analyze:"音频分析",plan:"视觉规划",preview:"片段预览",render:"视频生成",
     "import-analysis":"复用已有分析","import-v2":"导入 V2 作品",import_analysis:"复用已有分析",import_v2:"导入 V2 作品"};
   const clone = value => JSON.parse(JSON.stringify(value));
+  const audioRecovery=StudioWorkbenchState.watchAudioSeek($("audio"),
+    ()=>state.data&&!state.loading&&$("video").paused?state.loadSerial:null,
+    error=>notice("原曲已重新加载，请重新播放。"+error.message,true));
   const defaultMotion=()=>({engine:"legacy",sensitivity:1,min_hold_seconds:6,transition_seconds:2,overrides:[]});
   const dirty = () => JSON.stringify(state.edits) !== state.saved ||
     JSON.stringify(state.smoothing) !== JSON.stringify(state.savedSmoothing)||
@@ -889,7 +892,7 @@
     $("draft-recovery").disabled=blocked||changed||pending();
     $("save-revision").disabled = (!changed && !historical && !pending()) || blocked || Boolean(state.tx?.error||state.motionTx?.error);
     $("save-revision").textContent = pending() ? "确认当前调整并保存" : historical ? "以此草稿恢复为新版本" : "保存为新修订";
-    $("render-form").querySelector("button").disabled = changed || pending() || blocked;
+    updateOutputRange();
     $("edit-form").querySelector("button").disabled = blocked;
     $("edit-form").querySelectorAll("input,select,textarea").forEach(control => { control.disabled = blocked||Boolean(state.motionTx?.changed||state.motionFinal); });
     $("reset-draft").disabled = blocked;
@@ -1160,6 +1163,7 @@
       releaseDraftLock();
       state.draftSession++;
       draftStorageWarning();
+      const changedProject=state.data?.project.id!==data.project.id;
       state.data = data;
       // Reveal the editor before measuring canvas widths on the first load.
       document.body.classList.add("has-project");
@@ -1189,7 +1193,15 @@
       state.undoStack = []; state.redoStack = [];
       cancelEditing();
       state.time = 0;
-      $("loop-enabled").checked=false;$("loop-a").value=0;$("loop-b").value=Math.min(10,data.project.duration);
+      $("loop-enabled").checked=false;
+      if(changedProject){
+        state.showAB=false;
+        $("loop-a").value=0;$("loop-b").value=Math.min(10,data.project.duration);
+        $("render-form").elements.start.value="0";$("render-form").elements.end.value="";
+      }
+      for(const input of [$("loop-a"),$("loop-b"),$("render-form").elements.start,$("render-form").elements.end])
+        input.max=data.project.duration;
+      updateAudition();
       state.viewport={start:0,end:data.project.duration};state.axisCache={};
       updateViewportLabel();
       state.compare=null;
@@ -1210,6 +1222,8 @@
       select.value = data.revision.id;
       state.mediaSeeks.clear($("audio"));
       state.editingTime=false;
+      audioRecovery.reset();
+      $("audio").preload="metadata";
       $("audio").src = "/media/" + urlId(id) + "/audio";
       $("playhead").max = data.project.duration;
       renderEdits();
@@ -1729,6 +1743,12 @@
     }
     const range=viewRange(),a=left+range.start/total*(right-left),b=left+range.end/total*(right-left);
     ctx.fillStyle="#78e0ca20";ctx.fillRect(a,2,b-a,54);ctx.strokeStyle="#78e0ca";ctx.strokeRect(a,2,b-a,54);
+    const ab=state.showAB&&auditionRange();
+    if(ab){
+      const from=left+ab.start/total*(right-left),to=left+ab.end/total*(right-left);
+      ctx.fillStyle="#ffd393";ctx.fillRect(from,4,Math.max(1,to-from),3);
+      ctx.fillRect(from,4,1,12);ctx.fillRect(to,4,1,12);
+    }
     ctx.fillStyle="#a3b2c9";ctx.fillText("整曲概览 · 拖动选择范围",14,54);
   }
   function acousticTimes(acoustic){
@@ -1802,11 +1822,18 @@
     });
     $("legacy-reference-values").textContent=clock(state.time)+" · "+readout.join(" · ");
   }
+  function auditionRange(){
+    const a=$("loop-a").value,b=$("loop-b").value;
+    const start=Number(a),end=Number(b);
+    return a!==""&&b!==""&&Number.isFinite(start)&&Number.isFinite(end)&&
+      start>=0&&start<end&&end<=state.data.project.duration?{start,end}:null;
+  }
   function enforceLoop(media,offset=0){
     if(!$("loop-enabled").checked||media.paused)return false;
-    const start=Number($("loop-a").value),end=Number($("loop-b").value);
-    if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<=start||end>state.data.project.duration){
+    const range=auditionRange();
+    if(!range){
       $("loop-enabled").checked=false;notice("循环区间必须位于歌曲内且 B 点晚于 A 点。",true);return false;}
+    const {start,end}=range;
     if(!loopFitsComparison(media,start,end)){
       $("loop-enabled").checked=false;notice("A/B 区间超出了两个视频的共同范围，已停止循环。",true);return false;}
     if(start<offset||end>offset+media.duration+1e-3){$("loop-enabled").checked=false;notice("当前视频片段不覆盖整个 A/B 区间，请切换至音频或更长视频。",true);return false;}
@@ -2244,11 +2271,94 @@
     else setViewport(Math.min(drag.start,end),Math.max(drag.start,end));
   });
   $("overview").addEventListener("pointercancel",()=>{state.overviewDrag=null;});
-  $("loop-enabled").onchange=()=>{
-    if(!state.data){$("loop-enabled").checked=false;return;}
-    const a=Number($("loop-a").value),b=Number($("loop-b").value);
-    if(!Number.isFinite(a)||!Number.isFinite(b)||a<0||b<=a||b>state.data.project.duration){$("loop-enabled").checked=false;notice("A/B 区间必须位于歌曲内且 B 晚于 A。",true);}
+  function updateAudition(){
+    const range=state.data&&auditionRange();
+    const info=$("ab-info");
+    if(!range)$("loop-enabled").checked=false;
+    info.textContent=range?clock(range.start)+" — "+clock(range.end)+" · 共 "+
+      Number((range.end-range.start).toFixed(6))+" 秒 · 填入后再确认生成视频。":
+      "请在歌曲范围内填写 A、B 两点，B 点须晚于 A 点。";
+    info.classList.toggle("danger",!range);
+    for(const id of ["listen-ab","copy-ab","render-ab"])$(id).disabled=!range;
+  }
+  function changeAudition(){
+    if(!state.data||state.loading)return;
+    state.showAB=true;
+    updateAudition();
+    drawOverview();
+  }
+  for(const side of ["a","b"]){
+    $("loop-"+side).oninput=changeAudition;
+    $("mark-"+side).onclick=()=>{
+      if(!state.data||state.loading)return;
+      const media=state.playback?.media;
+      const current=media&&!media.paused&&!media.seeking?
+        media.currentTime+(media===$("video")?videoOffset():0):state.time;
+      $("loop-"+side).value=Math.min(state.data.project.duration,Math.round(current*1e6)/1e6);
+      changeAudition();
+    };
+  }
+  $("loop-enabled").onchange=changeAudition;
+  $("listen-ab").onclick=run(async()=>{
+    const range=state.data&&auditionRange();
+    if(!range||state.loading)return;
+    const audio=$("audio"),serial=state.loadSerial;
+    $("video").pause();$("compare-video").pause();
+    $("loop-enabled").checked=true;
+    changeAudition();
+    seek(range.start);
+    if(audio.readyState===0)audio.currentTime=range.start;
+    try {await audio.play();}
+    catch(error){
+      if(serial!==state.loadSerial||error.name==="AbortError")return;
+      $("loop-enabled").checked=false;
+      throw new Error("无法试听，请检查原曲能否播放。"+error.message);
+    }
+  });
+  function outputRange(){
+    const {start,end}=$("render-form").elements;
+    if(!state.data||!start.validity.valid||!end.validity.valid)return null;
+    const duration=state.data.project.duration,fps=Number($("render-fps").value);
+    const from=start.valueAsNumber,to=end.value===""?null:end.valueAsNumber;
+    const frames=StudioWorkbenchState.outputFrames(from,to??duration,duration,fps);
+    return frames?{start:from,end:to,fps,frames}:null;
+  }
+  function updateOutputRange(){
+    const info=$("render-estimate"),button=$("render-form").querySelector('[type="submit"]');
+    const range=outputRange(),unsaved=dirty()||pending();
+    button.disabled=!range||unsaved||state.loading||state.busy||state.submittingRender;
+    button.textContent=state.submittingRender?"正在提交…":"生成当前已保存版本";
+    info.classList.toggle("danger",!range);
+    if(!range){
+      info.textContent=state.data?"请检查起止时间。开始须早于结束，结束留空表示到曲末。":"先选择项目。";
+      return;
+    }
+    const full=range.start===0&&(range.end??state.data.project.duration)===state.data.project.duration;
+    const {frames}=range;
+    const text=(full?"全曲":"片段")+" · "+frames.count+" 帧 · "+range.fps+" FPS\n"+
+      "画面覆盖 "+clock(frames.start)+" — "+clock(frames.end)+"\n"+
+      (unsaved?"请先确认并保存草稿。":"将使用已保存的 "+revisionId()+" · "+state.sourceSystem);
+    if(info.textContent!==text)info.textContent=text;
+  }
+  function fillOutputRange(range,locate=false){
+    if(!range||!state.data||state.loading)return;
+    const form=$("render-form");
+    form.elements.start.value=range.start;
+    form.elements.end.value=range.end??"";
+    updateOutputRange();
+    if(locate){
+      form.elements.start.focus({preventScroll:true});
+      form.scrollIntoView({block:"center"});
+    }
+  }
+  $("copy-ab").onclick=()=>fillOutputRange(auditionRange(),true);
+  $("render-ab").onclick=()=>fillOutputRange(auditionRange());
+  $("render-view").onclick=()=>{
+    const range=viewRange(),duration=state.data.project.duration;
+    fillOutputRange({start:Math.round(range.start*1e6)/1e6,end:Math.min(duration,Math.round(range.end*1e6)/1e6)});
   };
+  $("render-full").onclick=()=>fillOutputRange({start:0,end:null});
+  $("render-form").oninput=updateOutputRange;
   $("analysis-source").onchange=updateAnalysisDrivers;
   $("library-select").onchange=event=>{$("create-form").elements.audio_path.value=event.target.value;};
   $("v2-source").onchange=event=>{$("import-v2-form").elements.path.value=event.target.value;};
@@ -2440,13 +2550,19 @@
     await saveCurrentRevision();
   });
   $("render-form").onsubmit = run(async event => {
-    if (!state.data || state.loading || state.busy) return;
+    if (!state.data || state.loading || state.busy || state.submittingRender) return;
     if (dirty() || pending()) throw new Error("请先确认调整并保存草稿，再生成该修订的视频。");
+    const range=outputRange();
+    if(!range)throw new Error("请检查输出范围。");
     const form = new FormData(event.target), [width, height] = $("render-size").value.split(",").map(Number);
-    const start = Number(form.get("start"));
-    const end = String(form.get("end") || "").trim() === "" ? null : Number(form.get("end"));
-    await api(projectRoute() + "/renders", { revision: revisionId(), mode: form.get("mode"), start, end, width, height, fps: Number($("render-fps").value) });
-    notice("已提交视频生成任务。本次输出锁定当前修订，后续编辑不会改变它。"); await pollJobs();
+    const {start,end,fps,frames}=range,serial=state.loadSerial,revision=revisionId();
+    state.submittingRender=true;updateOutputRange();
+    try {
+      await api(projectRoute()+"/renders",{revision,mode:form.get("mode"),start,end,width,height,fps});
+      if(serial===state.loadSerial)notice("已提交视频生成任务，锁定 "+revision+" · "+
+        clock(frames.start)+" — "+clock(frames.end)+" · "+frames.count+" 帧。");
+      await pollJobs();
+    } finally {state.submittingRender=false;updateOutputRange();}
   });
   $("render-select").onchange = event => selectRender(event.target.value);
   $("playhead").oninput = () => { state.editingTime = true; };
@@ -2626,15 +2742,15 @@
   }
   for(const id of ["audio","video"])$(id).addEventListener("ended",()=>{
     if(!state.data)return;
-    const media=$(id),offset=id==="video"?videoOffset():0,start=Number($("loop-a").value),end=Number($("loop-b").value);
+    const media=$(id),offset=id==="video"?videoOffset():0;
     const other=$(id==="audio"?"video":"audio");
     // A queued end must not take control after another media or an explicit
     // whole-song seek outside this clip has already become authoritative.
     if(!media.ended||!other.paused)return;
     if(id==="video"&&(state.time<offset||state.time>offset+media.duration))return;
     if($("loop-enabled").checked){
-      if(Number.isFinite(start)&&Number.isFinite(end)&&end>start&&start>=offset&&
-          end<=state.data.project.duration&&end<=offset+media.duration+1e-3&&loopFitsComparison(media,start,end)){
+      const {start,end}=auditionRange()||{};
+      if(start>=offset&&end<=offset+media.duration+1e-3&&loopFitsComparison(media,start,end)){
         state.mediaSeeks.set(media,start-offset);seek(start,id);
         media.play().catch(error=>notice("循环播放未能继续："+error.message,true));return;
       }
@@ -2651,7 +2767,7 @@
     seek(media.currentTime+(id==="video"?videoOffset():0),id);
   });
   $("audio").addEventListener("loadedmetadata",()=>{
-    if(state.data&&$("audio").paused)state.mediaSeeks.set($("audio"),state.time);
+    if(state.data&&$("audio").paused&&!audioRecovery.reloading())state.mediaSeeks.set($("audio"),state.time);
   });
   for(const id of ["video","compare-video"])$(id).addEventListener("loadedmetadata",()=>{
     updateComparison();

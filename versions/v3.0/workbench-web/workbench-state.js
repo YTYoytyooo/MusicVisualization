@@ -126,6 +126,52 @@
       clear(media){pending.delete(media);}
     };
   }
+  // Chromium can abort a metadata-only FLAC request at a cold seek, with
+  // no subsequent range request or error. Recover only a stalled local seek.
+  function watchAudioSeek(media,context,onError,timer=setTimeout,cancel=clearTimeout){
+    let pending=null,retried=false;
+    const idle=1,metadata=1;
+    function clear(){
+      if(pending!==null)cancel(pending);
+      pending=null;
+    }
+    function schedule(){
+      clear();
+      if(!media.seeking||retried)return;
+      const owner=context(),src=media.src,time=media.currentTime;
+      if(owner==null)return;
+      pending=timer(()=>{
+        pending=null;
+        if(owner!==context()||src!==media.src||!media.seeking||media.currentTime!==time||
+           media.error||media.networkState!==idle||media.readyState>metadata)return;
+        retried=true;
+        const resume=!media.paused,rate=media.playbackRate;
+        media.preload="auto";
+        media.load();
+        media.currentTime=time;
+        media.playbackRate=rate;
+        if(resume)media.play().catch(error=>{
+          if(error.name!=="AbortError"&&context()===owner&&media.src===src)onError(error);
+        });
+      },650);
+    }
+    function reset(){clear();retried=false;}
+    for(const event of ["seeking","waiting","suspend"])media.addEventListener(event,schedule);
+    media.addEventListener("seeked",()=>{if(!media.seeking)reset();});
+    return {reset,reloading:()=>retried};
+  }
+  // Match studio.pipeline.frame_span. Multiplication alone can add a frame
+  // on either side (8.2 and 8.3 seconds at 30 fps, for example).
+  function outputFrames(start,end,duration,fps){
+    if(![start,end,duration].every(Number.isFinite) || start<0 || end<=start || end>duration ||
+       !Number.isInteger(fps) || fps<1 || fps>60) return null;
+    let first=Math.round(start*fps),stop=Math.round(end*fps);
+    if(first/fps>start)first--;
+    if(stop/fps<end)stop++;
+    stop=Math.min(stop,Math.ceil(Math.round(duration*1e6)*fps/1e6));
+    if(first>=stop)return null;
+    return {first,stop,count:stop-first,start:first/fps,end:stop/fps};
+  }
   function outputDownloads(systems,sourceSystem,render){
     const source=(systems||[]).find(item=>item.id===sourceSystem);
     return [["下载原始预测（"+sourceSystem+"）",source?.raw_csv_url],["下载当前视频",render?.video_url],
@@ -167,5 +213,5 @@
       throw new Error('无法保存本地草稿，已阻止切换。请保存为正式修订，或修复浏览器存储后重试。');
     return true;
   }
-  return {writeDraft,draftCopies,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createJobUpdates,createProjectRequestQueue,createMediaSeeks,outputDownloads,describeOutput,prepareSwitch};
+  return {writeDraft,draftCopies,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createJobUpdates,createProjectRequestQueue,createMediaSeeks,watchAudioSeek,outputFrames,outputDownloads,describeOutput,prepareSwitch};
 });

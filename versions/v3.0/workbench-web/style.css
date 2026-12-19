@@ -147,3 +147,12 @@ canvas#timeline{touch-action:none}
 .output-row{overflow-wrap:anywhere}
 #download-raw:empty,#download-links:empty{display:none}
 #download-source{border-top:1px solid var(--line);margin:16px 0 0;padding-top:12px}
+.audition{padding:12px 0 4px;margin-top:12px;border-top:1px solid var(--line)}
+.audition h3{font-size:13px;margin:0}
+.audition .field-row{max-width:440px}
+.range-tools{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.range-tools button{min-height:32px;color:var(--text)}
+#copy-ab,#render-ab{color:var(--accent)}
+#render-estimate{border-left:3px solid var(--accent);background:#10232b;padding:10px;white-space:pre-line;font-size:12px;line-height:1.75;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#render-estimate.danger{border-color:var(--danger);background:#34222d}
+#ab-info{font-size:12px;font-variant-numeric:tabular-nums}

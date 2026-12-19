@@ -44,7 +44,7 @@ function harness(offset=0, duration=1) {
     selectedRender:{id:"primary",actual_start:offset,actual_end:offset+duration}, compare:{id:"reference",actual_start:0,actual_end:30},
     mediaSeeks:S.createMediaSeeks?.(),deferredVideoSeek:false};
   const frames=new Map(), positions=[]; let serial=0;
-  const context = {state, $:id=>elements[id], videoOffset:()=>offset, clock:String,
+  const context = {state, $:id=>elements[id], videoOffset:()=>offset, clock:String,audioRecovery:{reloading:()=>false},
     document:{hidden:false},
     requestAnimationFrame:cb=>{frames.set(++serial,cb); return serial;},
     cancelAnimationFrame:key=>frames.delete(key),
@@ -54,11 +54,61 @@ function harness(offset=0, duration=1) {
   vm.createContext(context);
   const events = source.slice(source.indexOf('  $("audio").addEventListener("timeupdate"'),
     source.indexOf('  window.addEventListener("pagehide"'));
-  vm.runInContext(["renderBounds","comparisonRange","loopFitsComparison","updateComparison","syncComparison","seek","enforceLoop"]
+  vm.runInContext(["renderBounds","comparisonRange","loopFitsComparison","updateComparison","syncComparison","seek","auditionRange","enforceLoop"]
     .map(functionSource).join("\n") + "\n" + events, context);
   return {state, elements, seek:context.seek, sync:context.syncComparison, frames,positions,context,
     advance(now){for(const [id,fn] of [...frames]){ frames.delete(id); fn(now); }}};
 }
+function coldSeek() {
+  let context=1, pending=null;
+  const h=harness(), media=h.elements.audio;
+  Object.assign(media,{networkState:1,readyState:1,playbackRate:1.25,loads:0,
+    load(){this.loads++; this.pause(); this.playbackRate=1; this.currentTime=0;}});
+  const recovery=S.watchAudioSeek(media,()=>context,assert.fail,
+    fn=>{pending=fn;return 0;},()=>{pending=null;});
+  h.context.audioRecovery=recovery;
+  function trigger(time=12.314){
+    media.currentTime=time;
+    media.emit("seeking");
+  }
+  function tick(){const fn=pending;pending=null;fn?.();}
+  return {media,trigger,tick,reset:recovery.reset,switchTo:value=>{context=value;}};
+}
+test("stalled metadata resumes once at the same time, speed and play state",()=>{
+  for(const play of [true,false]){
+    const h=coldSeek();
+    if(play)h.media.play();
+    h.trigger();h.media.emit("suspend");h.tick();
+    h.media.emit("loadedmetadata");
+    assert.equal(h.media.loads,1);assert.equal(h.media.currentTime,12.314);
+    assert.equal(h.media.paused,!play);assert.equal(h.media.playbackRate,1.25);
+    h.media.emit("waiting");h.media.emit("seeking");h.tick();assert.equal(h.media.loads,1);
+    h.media.settle();h.trigger(21);h.tick();assert.equal(h.media.loads,2);
+  }
+});
+test("recovery never takes over a valid, superseded, failed or playing-video seek",()=>{
+  for(const change of [h=>h.switchTo(null),h=>h.switchTo(2),h=>h.reset(),
+    h=>h.media.src="elsewhere",h=>h.media.currentTime=9,h=>h.media.settle(),
+    h=>h.media.error={},h=>h.media.networkState=2,h=>h.media.readyState=4]){
+    const h=coldSeek();h.trigger();change(h);h.tick();assert.equal(h.media.loads,0);
+  }
+});
+test("pausing while seeking cancels the intent to play",()=>{
+  const h=coldSeek();h.media.play();h.trigger();h.media.pause();h.tick();
+  assert.equal(h.media.loads,1);assert(h.media.paused);
+});
+test("empty A cannot rewind a playing or ending song",()=>{
+  for(const ended of [false,true]){
+    const h=harness();
+    h.elements["loop-enabled"].checked=true;
+    h.elements["loop-a"].value="";
+    h.elements.audio.play();
+    if(ended)h.elements.audio.finish();
+    else{h.elements.audio.advance(2);h.elements.audio.emit("timeupdate");}
+    assert.equal(h.elements["loop-enabled"].checked,false);
+    assert.equal(h.state.time,ended?30:2);
+  }
+});
 test("short clip: explicit whole-song 2 seconds survives async boundary seeked",()=>{
   const h=harness(); h.seek(2); h.elements.video.settle();
   assert.equal(h.state.time,2); assert.equal(h.elements.playhead.value,"2.000");
