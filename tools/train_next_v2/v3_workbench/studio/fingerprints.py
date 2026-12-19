@@ -40,6 +40,6 @@ def stage_fingerprint(stage):
     else:
         code = {f: digest(ROOT / f) for f in ('renderer.py','prediction_overlay.py','studio/timeline.py','studio/smoothing.py','legacy_pipeline.py',
                                              'motion_schema.py','motion_renderer.py','studio/motion.py','studio/motion_features.py',
-                                             'studio/checkpoints.py','feature_extraction.py')}
+                                             'studio/checkpoints.py','studio/media_check.py','feature_extraction.py')}
         code['render'] = code_parts('studio/pipeline.py', ['render','visual_at','validate_render_options','frame_span'])
     return object_digest({'schema': 1, 'stage': stage, 'code': code, 'packages': packages})

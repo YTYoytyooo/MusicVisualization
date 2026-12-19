@@ -40,7 +40,7 @@
   };
   const terminalStates = ["success", "succeeded", "completed", "complete", "done", "diagnostic_only", "failed", "cancelled", "canceled", "interrupted"];
   const statusLabels = {queued:"排队中",running:"处理中",cancelling:"取消中",succeeded:"已完成",failed:"失败",cancelled:"已取消",interrupted:"已中断",diagnostic_only:"仅诊断输出"};
-  const stageLabels = {queued:"等待执行",starting:"启动任务",loading:"读取音频",embedding:"提取 CLAP 特征",inference:"模型推理",saving:"保存分析",planning:"规划视觉参数","audio-motion-features":"提取音频运动特征",rendering:"生成画面",encoding:"合并音视频",succeeded:"已完成",analyzed:"分析完成"};
+  const stageLabels = {queued:"等待执行",starting:"启动任务",loading:"读取音频",embedding:"提取 CLAP 特征",inference:"模型推理",saving:"保存分析",planning:"规划视觉参数","audio-motion-features":"提取音频运动特征",rendering:"生成画面",encoding:"合并音视频",verifying:"正在逐帧核验成片和音轨",succeeded:"已完成",analyzed:"分析完成"};
   const jobLabels = {analyze:"音频分析",plan:"视觉规划",preview:"片段预览",render:"视频生成",
     "import-analysis":"复用已有分析","import-v2":"导入 V2 作品",import_analysis:"复用已有分析",import_v2:"导入 V2 作品"};
   const clone = value => JSON.parse(JSON.stringify(value));
@@ -1195,6 +1195,9 @@
       const start=output.actual_start??output.start??settings.start??0,end=output.actual_end??output.end??settings.end;
       item.append(node("small",(output.created_at||output.created_utc||"")+" · "+clock(start)+" — "+(end==null?"曲末":clock(end))+
         " · "+(output.width||settings.width||"—")+" × "+(output.height||settings.height||"—")+" / "+(output.fps||settings.fps||"—")+" FPS"));
+      if(output.status==="succeeded"&&output.media_check?.method==="ffmpeg-full-decode"&&
+        output.media_check.frames===output.frames&&output.media_check.audio_samples>0)
+        item.append(node("small",output.frames+" 帧及音轨已完整解码核验"));
       if(output.video_url){const button=node("button","打开画面","quiet");button.onclick=()=>{select.value=output.id;selectRender(output.id);};item.append(button);}
       if(output.error)item.append(node("small",String(output.error),"danger"));history.append(item);
     }
@@ -1917,7 +1920,8 @@
         info.append(node("p", job.error || job.message || stageLabels[job.stage] || job.stage || job.id)); row.append(info);
         const progressBox = node("div"), p = node("progress"); p.max = 1;
         const value = job.ratio ?? job.progress?.ratio ?? job.progress;
-        if (typeof value === "number") p.value = value > 1 ? value / 100 : value;
+        if (job.stage==="verifying"&&!terminal) p.setAttribute("aria-label","正在核验音视频");
+        else if (typeof value === "number") p.value = value > 1 ? value / 100 : value;
         else if (terminal) p.value = 1;
         progressBox.append(p); progressBox.append(node("p", statusLabels[status] || status, "job-state")); row.append(progressBox);
         if(job.details?.total){

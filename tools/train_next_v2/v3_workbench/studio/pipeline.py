@@ -35,7 +35,7 @@ def engine_hash():
     files = ['feature_extraction.py', 'mcts.py', 'renderer.py', 'motion_renderer.py',
              'motion_schema.py', 'prediction_overlay.py', 'studio/timeline.py',
              'studio/smoothing.py', 'studio/motion.py', 'studio/motion_features.py',
-             'studio/checkpoints.py', 'studio/pipeline.py']
+             'studio/checkpoints.py', 'studio/media_check.py', 'studio/pipeline.py']
     return object_digest({f: digest(ROOT / f) for f in files})
 
 
@@ -459,6 +459,7 @@ def render_preview(path, snapshot_id, options=None, progress=None, cancel=None):
 def render(path, revision_id=None, options=None, progress=None, cancel=None,
            allow_silent=False, iterations=200, _snapshot=None):
     from .fingerprints import stage_fingerprint
+    from .media_check import verify_mp4, wait_for_media
     path = Path(path)
     revision = load_revision(path, revision_id) if _snapshot is None else _snapshot
     source_system = revision.get('source_system')
@@ -669,7 +670,11 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
                     (folder / 'preview.png').write_bytes(png.tobytes())
         writer.release()
         writer = None
+        frames = end_frame - start_frame
+        metadata.update(frames=frames, csv_file='frame_values.csv',
+                        csv_sha256=digest(folder / 'frame_values.csv'))
         if allow_silent:
+            report('diagnostic_only', 1.)
             metadata.update(status='diagnostic_only', video_file='video_silent.avi',
                             note='无音轨测试文件，不是最终 MP4')
         else:
@@ -682,40 +687,30 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
                     '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libx264', '-preset', 'fast',
                     '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-af', 'apad',
                     '-movflags', '+faststart', str(output)]
-            with open(folder / 'encoder.log', 'w', encoding='utf-8') as log:
-                proc = subprocess.Popen(argv, stdout=log, stderr=log,
-                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            def encoding_tick():
+                ratio = 0.
                 try:
-                    while True:
-                        try:
-                            code = proc.wait(timeout=.5)
+                    for line in reversed(encoding_progress.read_text().splitlines()):
+                        if line.startswith('out_time_us='):
+                            ratio = float(line.split('=', 1)[1]) * settings['fps'] / (1e6 * frames)
                             break
-                        except subprocess.TimeoutExpired:
-                            ratio = 0.
-                            try:
-                                for line in encoding_progress.read_text().splitlines():
-                                    if line.startswith('out_time_us='):
-                                        ratio = float(line.split('=',1)[1]) / 1e6 / ((end_frame-start_frame)/settings['fps'])
-                            except (OSError, ValueError):
-                                pass
-                            report('encoding', max(0., min(1.,ratio)))
-                except BaseException:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
-                    raise
+                except (OSError, ValueError):
+                    pass
+                report('encoding', max(0., min(1., ratio)))
+
+            with open(folder / 'encoder.log', 'w', encoding='utf-8') as log:
+                code = wait_for_media(argv, log, log, encoding_tick)
             if code != 0 or not output.is_file() or output.stat().st_size == 0:
                 raise RuntimeError(f'视频合并失败，请查看 {folder / "encoder.log"}')
+            metadata['media_check'] = verify_mp4(ff, output, settings, frames, report)
+            video_sha256 = digest(output)
+            # Last cancellation point. After atomic publication the render
+            # stays complete, even if a late cancel reaches the worker.
+            report('verifying', 1.)
             output.rename(folder / 'output.mp4')
-            metadata.update(status='succeeded', video_file='output.mp4',
-                            video_sha256=digest(folder / 'output.mp4'))
-        metadata.update(completed_at=now(), frames=end_frame - start_frame,
-                        csv_file='frame_values.csv', csv_sha256=digest(folder / 'frame_values.csv'))
+            metadata.update(status='succeeded', video_file='output.mp4', video_sha256=video_sha256)
+        metadata['completed_at'] = now()
         atomic_json(folder / 'render.json', metadata)
-        report(metadata['status'], 1.)
         return metadata
     except BaseException as exc:
         metadata.update(status='cancelled' if isinstance(exc, Cancelled) else 'failed',

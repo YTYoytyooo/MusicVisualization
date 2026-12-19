@@ -516,9 +516,13 @@ def _run_worker(projects, job_id):
         else:
             project = resolve_project(projects, payload['project_id'])
             result = render(project, payload['revision'], payload.get('options'), progress, cancel)
-        if cancel():
+        # Once the checked MP4 is published a late cancellation cannot
+        # retroactively turn that output into a failed or retryable job.
+        published = job['kind'] in ('render', 'preview') and result.get('status') == 'succeeded'
+        if cancel() and not published:
             raise Cancelled('用户取消；已完成的文件保留')
-        job.update(status='succeeded', result=result, progress=1.)
+        job.update(status='succeeded', stage='succeeded', result=result, progress=1.)
+        job.pop('details', None)
     except BaseException as exc:
         traceback.print_exc()
         job.update(status='cancelled' if isinstance(exc, (Cancelled, InterruptedError)) else 'failed', error=str(exc))

@@ -244,6 +244,40 @@ class RenderPipelineTests(unittest.TestCase):
                 self.assertEqual(float(missing['valence_effective']), .25)
         self.assertTrue(np.isnan(store.load_raw(path)[1, 0]))
 
+    @unittest.skipUnless(pipeline.ffmpeg_path(), "real local FFmpeg required")
+    def test_publish_only_after_verification_and_last_cancellation_check(self):
+        path = self.project()
+        base = store.load_revision(path)
+        options = {'width': 320, 'height': 180, 'fps': 25, 'start': .28, 'end': .56}
+        events = []
+        with patch('tools.train_next_v2.v3_workbench.feature_extraction.load_audio',
+                   return_value=(self.samples.astype(float)/32768, 8000)):
+            with self.assertRaises(pipeline.Cancelled):
+                pipeline.render(path, base['id'], options, iterations=4,
+                                progress=lambda stage, value: events.append(stage),
+                                cancel=lambda: 'verifying' in events)
+            with patch('tools.train_next_v2.v3_workbench.studio.media_check.verify_mp4',
+                       side_effect=ValueError('frame mismatch')):
+                with self.assertRaisesRegex(ValueError, 'frame mismatch'):
+                    pipeline.render(path, base['id'], options, iterations=4)
+            folders = list((path/'renders').glob('v-*'))
+            self.assertEqual({store.read_json(f/'render.json')['status'] for f in folders},
+                             {'failed', 'cancelled'})
+            for folder in folders:
+                self.assertFalse((folder/'output.mp4').exists())
+                self.assertNotIn('video_file', store.read_json(folder/'render.json'))
+            result = pipeline.render(path, base['id'], options, iterations=4)
+        self.assertEqual(result['status'], 'succeeded')
+        self.assertEqual(result['frames'], 7)
+        self.assertEqual(result['media_check']['frames'], 7)
+        self.assertEqual(result['media_check']['method'], 'ffmpeg-full-decode')
+        folder = path / 'renders' / result['id']
+        self.assertTrue((folder/'output.mp4').is_file())
+        self.assertFalse((folder/'output.pending.mp4').exists())
+        self.assertEqual(store.digest(folder/'output.mp4'), result['video_sha256'])
+        with (folder/'frame_values.csv').open(encoding='utf-8-sig') as stream:
+            self.assertEqual([int(r['frame_index']) for r in csv.DictReader(stream)], list(range(7, 14)))
+
     def test_analysis_overlay_marks_raw_gap_and_does_not_connect_it(self):
         from tools.train_next_v2.v3_workbench.prediction_overlay import PredictionOverlay
         effective = [dict(valence=.1,arousal=.2)]*3
