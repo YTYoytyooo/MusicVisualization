@@ -18,7 +18,7 @@
     smoothing: {enabled:false,window_seconds:.5}, savedSmoothing: {enabled:false,window_seconds:.5},
     viewport: {start:0,end:null}, axisLocked:false, axisCache:{},
     compare:null, comparing:false, syncingMedia:false,jobsExpanded:false,
-    mediaSeeks:StudioWorkbenchState.createMediaSeeks(),deferredVideoSeek:false,
+    mediaSeeks:StudioWorkbenchState.createMediaSeeks(),deferredVideoSeek:false,playback:null,
     motion:{engine:"legacy",sensitivity:1,min_hold_seconds:6,transition_seconds:2,overrides:[]},
     savedMotion:{engine:"legacy",sensitivity:1,min_hold_seconds:6,transition_seconds:2,overrides:[]},
     motionPlan:null,motionSignature:null,motionPreview:null,motionSeq:0,motionTimer:null,
@@ -1133,6 +1133,7 @@
     $("draft-recovery").replaceChildren();
     $("notice").replaceChildren();
     $("notice").hidden = true;
+    state.playback = null;
     $("audio").pause();
     $("video").pause();
     updateDraft();
@@ -1266,6 +1267,7 @@
     state.selectedRender = (state.data.renders || []).find(r => r.id === id) || null;
     const r = state.selectedRender;
     const video = $("video");
+    if (state.playback?.media === video) state.playback = null;
     video.pause();
     state.mediaSeeks.clear(video);
     // The first background result can arrive mid-edit. Its start is not
@@ -1570,6 +1572,8 @@
     $("playhead").value = state.time.toFixed(3);
     $("clock").textContent = clock(state.time);
     if (!source) {
+      // A pause event may still be queued when a new editor command arrives.
+      if (state.playback?.media.paused) state.playback = null;
       // Metadata may arrive after an explicit whole-song seek. Keep that request
       // authoritative instead of adopting the newly loaded clip's start time.
       state.deferredVideoSeek=Boolean(state.selectedRender&&$("video").readyState<1);
@@ -1577,6 +1581,7 @@
       if (Number.isFinite(media.duration)) {
         const offset = media === $("video") ? videoOffset() : 0;
         if(media===$("video")&&(state.time<offset||state.time>offset+media.duration)){
+          state.playback = null;
           media.pause();$("compare-video").pause();
           // The clip cannot play this song position; prepare the whole-song audio.
           state.mediaSeeks.set($("audio"),state.time);
@@ -2428,8 +2433,27 @@
     if(enforceLoop($("video"),videoOffset()))return;
     if (!$("video").paused) seek($("video").currentTime + videoOffset(), "video");
   });
-  $("audio").addEventListener("play", () => $("video").pause());
-  $("video").addEventListener("play", () => $("audio").pause());
+  for (const id of ["audio","video"]) {
+    const media=$(id), other=$(id==="audio"?"video":"audio");
+    media.addEventListener("play",()=>{
+      if (media.paused || state.loading || !state.data) return;
+      state.playback={media,src:media.src};
+      other.pause();
+      if (id==="video") syncComparison(media.currentTime+videoOffset(),true);
+    });
+    media.addEventListener("pause",()=>{
+      if (!media.paused) return;
+      const owner=state.playback;
+      if (id==="video") $("compare-video").pause();
+      if (owner?.media!==media) return;
+      state.playback=null;
+      // The last timeupdate can precede the real stop by a quarter second.
+      // Leave seeking, natural ends and source changes to their own handlers.
+      if (!state.data || state.loading || owner.src!==media.src ||
+          !other.paused || media.ended || media.seeking) return;
+      seek(media.currentTime+(id==="video"?videoOffset():0),id);
+    });
+  }
   for(const id of ["audio","video"])$(id).addEventListener("ended",()=>{
     if(!state.data)return;
     const media=$(id),offset=id==="video"?videoOffset():0,start=Number($("loop-a").value),end=Number($("loop-b").value);
@@ -2448,12 +2472,11 @@
     }
     seek(media.currentTime+offset,id);
   });
-  $("video").addEventListener("play",()=>syncComparison($("video").currentTime+videoOffset(),true));
-  $("video").addEventListener("pause",()=>{$("compare-video").pause();});
   for(const id of ["audio","video"])$(id).addEventListener("seeked",()=>{
     const media=$(id);
     if(state.mediaSeeks.consume(media)||!state.data||(id==="video"&&state.syncingMedia))return;
     // A native progress-bar seek is explicit user input, even while paused.
+    if (state.playback?.media!==media || media.paused) state.playback=null;
     $(id==="audio"?"video":"audio").pause();
     seek(media.currentTime+(id==="video"?videoOffset():0),id);
   });
@@ -2464,7 +2487,7 @@
         state.deferredVideoSeek=false;
         if($("audio").paused)seek(state.time);
       }
-      else seek($("video").currentTime+videoOffset(),"video");
+      else if($("audio").paused)seek($("video").currentTime+videoOffset(),"video");
     }
   });
   window.addEventListener("pagehide",event=>{

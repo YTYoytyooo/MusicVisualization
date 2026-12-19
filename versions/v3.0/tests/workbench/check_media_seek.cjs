@@ -25,6 +25,7 @@ function harness(offset=0, duration=1) {
       get ended() {return position>=length;},
       pause() {this.paused=true; this.emit("pause");},
       play() {this.paused=false; this.emit("play"); return Promise.resolve();},
+      advance(v) {position=v;}, // playback can advance without a timeupdate
       addEventListener(event, handler) {(events[event] ||= []).push(handler);},
       emit(event) {for (const fn of events[event] || []) fn();},
       settle() {
@@ -159,6 +160,44 @@ test("late clip end cannot undo a new seek outside its range",()=>{
 test("late audio end cannot take over from a playing video",()=>{
   const h=harness(20,1); h.state.time=20.5; h.elements.video.play(); h.elements.audio.finish();
   assert.equal(h.state.time,20.5); assert.equal(h.elements.video.paused,false);
+});
+test("pause samples the actual audio clock and the absolute clip clock",()=>{
+  const h=harness(20,1),{audio,video,playhead}=h.elements;
+  audio.play(); audio.advance(9.53043); audio.pause();
+  assert.equal(h.state.time,9.53043); assert.equal(playhead.value,"9.530");
+  video.play(); video.advance(.82356); video.pause();
+  assert.equal(h.state.time,20+.82356); assert.equal(playhead.value,"20.824");
+});
+test("a queued pause cannot undo a later explicit seek or a seek from the other player",()=>{
+  const h=harness(20,1),{audio,video}=h.elements;
+  audio.play(); audio.advance(9); audio.paused=true;
+  h.seek(20.5); video.settle(); audio.emit("pause"); assert.equal(h.state.time,20.5);
+  video.play(); video.advance(.83); video.paused=true;
+  audio.currentTime=12.3; audio.settle(); video.emit("pause"); assert.equal(h.state.time,12.3);
+  video.play(); video.advance(.7); h.seek(5); video.settle(); video.emit("pause");
+  assert.equal(h.state.time,5);
+});
+test("only the current source may publish a pause and a pending play cannot rewind it",()=>{
+  const h=harness(20,1),{audio,video}=h.elements;
+  h.seek(20.5); video.settle(); video.play(); video.advance(.6);
+  audio.play(); video.emit("play"); assert.equal(audio.paused,false);
+  audio.advance(4.849); audio.pause(); video.emit("pause"); assert.equal(h.state.time,4.849);
+  video.play(); video.src="other"; video.advance(.9); video.pause();
+  assert.equal(h.state.time,4.849);
+  audio.play(); h.state.loading=true; audio.advance(3.2); audio.pause();
+  assert.equal(h.state.time,4.849);
+});
+test("new metadata leaves playing audio in control even without an explicit seek",()=>{
+  const h=harness(20,1),{audio,video}=h.elements;
+  audio.play(); audio.advance(9); audio.emit("timeupdate");
+  video.emit("loadedmetadata"); assert.equal(h.state.time,9);
+  audio.advance(9.12); audio.pause(); assert.equal(h.state.time,9.12);
+});
+test("pausing the main video pauses the reference without rewinding to its local time",()=>{
+  const h=harness(20,1),{video}=h.elements;
+  h.state.comparing=true; video.play(); video.advance(.74); video.pause();
+  assert.equal(h.state.time,20.74); assert.equal(h.elements["compare-video"].paused,true);
+  assert.equal(h.elements["compare-video"].currentTime,20.74);
 });
 console.log(JSON.stringify({suite:"media-seek",passed:checks.filter(x=>x.passed).length,
   total:checks.length,checks},null,2));
