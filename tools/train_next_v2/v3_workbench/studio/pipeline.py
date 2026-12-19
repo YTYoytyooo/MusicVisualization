@@ -355,6 +355,26 @@ def visual_at(states, state_times, times_us, edits):
     return values
 
 
+def frame_span(settings, duration_us):
+    """Half-open frame interval covering the requested [start, end) seconds.
+
+    Compare in seconds on the same clock that we expose as actual_start/end.
+    Direct floor/ceil of seconds * fps can include two extra frames, e.g.
+    8.2 * 30 < 246 and 8.3 * 30 > 249. No tolerance erases sub-frame edits.
+    """
+    fps = settings['fps']
+    start, end = settings['start'], settings['end']
+    first, stop = round(start * fps), round(end * fps)
+    if first / fps > start:
+        first -= 1
+    if stop / fps < end:
+        stop += 1
+    stop = min(stop, (duration_us * fps + 999999) // 1000000)
+    if first >= stop:
+        raise ValueError('选定区间没有可导出的画面，请把起点移到歌曲结束前')
+    return first, stop
+
+
 def validate_render_options(p, options):
     result = {'mode': options.get('mode', 'analysis'), 'fps': options.get('fps', 30),
               'width': options.get('width', 1280), 'height': options.get('height', 720),
@@ -369,8 +389,9 @@ def validate_render_options(p, options):
         raise ValueError('视频宽高必须为偶数')
     result['start'] = number(result['start'], 'start')
     result['end'] = p['duration'] if result['end'] is None else number(result['end'], 'end')
-    if not 0 <= result['start'] < result['end'] <= p['duration'] + 1e-6:
+    if not 0 <= result['start'] < result['end'] <= p['duration'] + 1e-6 or result['start'] >= p['duration']:
         raise ValueError('预览范围必须位于歌曲内且结束晚于开始')
+    frame_span(result, p.get('duration_us', round(p['duration'] * 1e6)))
     return result
 
 
@@ -397,11 +418,13 @@ def create_preview_snapshot(path, base_revision, edits, smoothing=None, edit_id=
     if selected_motion:
         left = selected_motion['start_us']-selected_motion['transition_in_us']
         right = selected_motion['end_us']+selected_motion['transition_out_us']
-        start, end = max(0.,left/1e6-2), min(p['duration'],right/1e6+2)
     elif selected:
         from .timeline import support
         left, right = support(selected)
-        start, end = max(0., left/1e6-2), min(p['duration'],right/1e6+2)
+    if selected_motion or selected:
+        # Add context on the edit's integer clock before converting to seconds.
+        start = max(0, left - 2000000) / 1e6
+        end = min(p['duration'], (right + 2000000) / 1e6)
     else:
         start, end = 0., min(p['duration'],10.)
     data = {'id':'s-' + uuid.uuid4().hex[:12], 'base_revision':base_revision,
@@ -569,8 +592,7 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
                                     frame_duration=1 / settings['fps'], times=np.arange(len(ts)) / settings['fps'],
                                     raw_emotion_states=original_states,
                                     source_label=f"{label} / {revision['id']}"[:90])
-        start_frame = int(math.floor(settings['start'] * settings['fps']))
-        end_frame = min(len(ts), int(math.ceil(settings['end'] * settings['fps'])))
+        start_frame, end_frame = frame_span(settings, p['duration_us'])
         metadata.update({'actual_start': start_frame / settings['fps'], 'actual_end': end_frame / settings['fps'],
                          'plan_key': plan_key, 'status': 'rendering'})
         atomic_json(folder / 'render.json', metadata)

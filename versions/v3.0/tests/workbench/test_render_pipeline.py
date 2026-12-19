@@ -62,6 +62,28 @@ class RenderPipelineTests(unittest.TestCase):
         b = pipeline.planning_key(path, [], source_system='b00')
         self.assertNotEqual(a, b)
 
+    def test_frame_span_exact_boundaries_subframes_and_round_trip(self):
+        for fps, start, end, expected in [
+                (30, 8.2, 8.3, (246, 249)), (25, 1.16, 2.2, (29, 55)),
+                (60, 2.05, 4.15, (123, 249)), (30, 280.13, 286.74, (8403, 8603)),
+                (30, 8.199999, 8.300001, (245, 250)),
+                (24, 0., .000001, (0, 1)), (1, 1.2, 1.3, (1, 2))]:
+            settings = {"fps": fps, "start": start, "end": end}
+            self.assertEqual(pipeline.frame_span(settings, 318000000), expected)
+        # A reported actual range must be reusable verbatim, including 1/30.
+        for fps in (1, 7, 24, 25, 30, 50, 60):
+            for index in range(fps * 30):
+                actual = {"fps": fps, "start": index / fps, "end": (index + 1) / fps}
+                self.assertEqual(pipeline.frame_span(actual, 30000000), (index, index + 1))
+
+    def test_empty_tail_is_rejected_and_partial_last_frame_is_preserved(self):
+        with self.assertRaisesRegex(ValueError, "范围"):
+            pipeline.validate_render_options({"duration": 8.3}, {"start": 8.3, "end": 8.300001})
+        with self.assertRaisesRegex(ValueError, "没有可导出"):
+            pipeline.validate_render_options({"duration": 8.3000001, "duration_us": 8300000}, {"start": 8.3})
+        valid = pipeline.validate_render_options({"duration": 8.300001}, {"start": 8.3})
+        self.assertEqual(pipeline.frame_span(valid, 8300001), (249, 250))
+
     def test_visual_only_change_reuses_plan_without_search(self):
         path = self.project()
         revision = store.load_revision(path)
