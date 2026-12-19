@@ -173,38 +173,51 @@
       clear(media){pending.delete(media);}
     };
   }
-  // Chromium can abort a metadata-only FLAC request at a cold seek, with
-  // no subsequent range request or error. Recover only a stalled local seek.
+  // Chromium can stall on a cold FLAC seek or lose the packet timestamp
+  // on a repeat seek to the last sample. Never retry arbitrary media errors.
   function watchAudioSeek(media,context,onError,timer=setTimeout,cancel=clearTimeout){
-    let pending=null,retried=false;
+    let pending=null,retried=false,attempt=null;
     const idle=1,metadata=1;
     function clear(){
       if(pending!==null)cancel(pending);
       pending=null;
+    }
+    function reload(owner,src,time){
+      clear();
+      retried=true;
+      const resume=!media.paused,rate=media.playbackRate;
+      media.load();
+      media.currentTime=time;
+      media.playbackRate=rate;
+      if(resume)media.play().catch(error=>{
+        if(error.name!=="AbortError"&&context()===owner&&media.src===src)onError(error);
+      });
     }
     function schedule(){
       clear();
       if(!media.seeking||retried)return;
       const owner=context(),src=media.src,time=media.currentTime;
       if(owner==null)return;
+      attempt={owner,src,time};
       pending=timer(()=>{
         pending=null;
         if(owner!==context()||src!==media.src||!media.seeking||media.currentTime!==time||
            media.error||media.networkState!==idle||media.readyState>metadata)return;
-        retried=true;
-        const resume=!media.paused,rate=media.playbackRate;
         media.preload="auto";
-        media.load();
-        media.currentTime=time;
-        media.playbackRate=rate;
-        if(resume)media.play().catch(error=>{
-          if(error.name!=="AbortError"&&context()===owner&&media.src===src)onError(error);
-        });
+        reload(owner,src,time);
       },650);
     }
-    function reset(){clear();retried=false;}
+    function reset(){clear();retried=false;attempt=null;}
     for(const event of ["seeking","waiting","suspend"])media.addEventListener(event,schedule);
-    media.addEventListener("seeked",()=>{if(!media.seeking)reset();});
+    media.addEventListener("error",()=>{
+      if(!attempt||retried||!media.seeking||media.error?.code!==4||
+         !media.error.message?.includes("FFmpegDemuxer: PTS is not defined"))return;
+      const {owner,src,time}=attempt, remaining=media.duration-time;
+      if(owner!==context()||!src||src!==media.src||time!==media.currentTime||
+         !(remaining>=0&&remaining<=.01))return;
+      reload(owner,src,time);
+    });
+    media.addEventListener("seeked",()=>{if(!media.seeking&&!media.error)reset();});
     return {reset,reloading:()=>retried};
   }
   // Match studio.pipeline.frame_span. Multiplication alone can add a frame

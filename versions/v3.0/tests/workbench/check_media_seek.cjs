@@ -97,6 +97,37 @@ test("pausing while seeking cancels the intent to play",()=>{
   const h=coldSeek();h.media.play();h.trigger();h.media.pause();h.tick();
   assert.equal(h.media.loads,1);assert(h.media.paused);
 });
+const timestampError=()=>({code:4,message:"PipelineStatus::DEMUXER_ERROR_COULD_NOT_PARSE: FFmpegDemuxer: PTS is not defined"});
+test("tail timestamp errors retry the exact time once until a successful seek",()=>{
+  for(const time of [29.999,30]){
+    const h=coldSeek(),m=h.media;
+    h.trigger(time);m.error=timestampError();m.emit("error");h.tick();
+    assert.equal(m.loads,1);assert.equal(m.currentTime,time);assert.equal(m.playbackRate,1.25);
+    assert(m.paused);
+    m.emit("error");m.emit("seeking");m.emit("error");h.tick();
+    assert.equal(m.loads,1);
+    m.error=null;m.settle();
+    h.trigger(29.999);m.error=timestampError();m.emit("error");
+    assert.equal(m.loads,2);
+  }
+});
+test("unrelated errors, non-tail seeks and stale media retain manual recovery",()=>{
+  for(const change of [h=>h.switchTo(null),h=>h.switchTo(2),h=>h.reset(),
+    h=>h.media.src="new",h=>h.media.currentTime=29.993,h=>h.trigger(14),h=>h.media.settle(),
+    h=>h.media.error.code=2,h=>h.media.error.message="file unavailable",h=>h.media.duration=NaN]){
+    const h=coldSeek();h.trigger(29.999);h.media.error=timestampError();
+    change(h);h.media.emit("error");h.tick();
+    assert.equal(h.media.loads,0);
+  }
+});
+test("a newer request wins while the decoder is recovering metadata",()=>{
+  const h=harness(),m=h.elements.audio;
+  h.context.audioRecovery={reloading:()=>true};m.duration=NaN;
+  h.seek(12.345);
+  assert.equal(m.currentTime,12.345);
+  m.duration=30;m.emit("loadedmetadata");m.settle();
+  assert.equal(h.state.time,12.345);
+});
 test("empty A cannot rewind a playing or ending song",()=>{
   for(const ended of [false,true]){
     const h=harness();

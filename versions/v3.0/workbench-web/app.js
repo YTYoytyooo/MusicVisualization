@@ -1873,8 +1873,16 @@
     // Both native play buttons should start at the editor position. Align the
     // idle side at an explicit seek or stop, never on every playback frame.
     if (!source || $(source).paused) {
-      if(source!=="audio" && Number.isFinite($("audio").duration))
-        state.mediaSeeks.set($("audio"),state.time);
+      if(source!=="audio"){
+        const audio=$("audio");
+        if(Number.isFinite(audio.duration))state.mediaSeeks.set(audio,state.time);
+        else if(audioRecovery.reloading()&&!audio.error){
+          // A second seek can arrive before a recovered decoder has metadata.
+          // Replace its pending start rather than returning to the failed spot.
+          state.mediaSeeks.clear(audio);
+          audio.currentTime=state.time;
+        }
+      }
       if(source!=="video" && state.selectedRender) {
         if($("video").readyState<1) state.deferredVideoSeek=true;
         else state.mediaSeeks.set($("video"),state.time-videoOffset());
