@@ -63,6 +63,31 @@ class ServerJobTests(unittest.TestCase):
         self.assertEqual(body['revision']['source_system'],'b01')
         self.assertEqual(store.load_revision(self.project),current)
 
+    def test_render_history_matches_project_without_loading_raw_curves(self):
+        root = self.project/'renders'
+        for render_id, created in [('v-zzz','2026-02'), ('v-aaa','2026-03'), ('v-bbb','2026-03')]:
+            folder = root/render_id
+            store.atomic_json(folder/'render.json', {
+                'id':render_id, 'created_at':created, 'revision':'r000000',
+                'settings':{'width':640,'height':360,'fps':30},
+                'status':'succeeded','video_file':'output.mp4','csv_file':'frame_values.csv'})
+            (folder/'preview.png').touch()
+        route = '/api/projects/' + self.project.name
+        code, full, _ = self.request(route)
+        self.assertEqual(code, 200)
+        with patch.object(server,'timeline_payload',side_effect=AssertionError('unexpected timeline')):
+            code, short, _ = self.request(route+'/renders')
+        self.assertEqual(code, 200)
+        self.assertEqual(short, {'project_id':self.project.name, 'renders':full['renders']})
+        self.assertEqual([r['id'] for r in short['renders']], ['v-zzz','v-aaa','v-bbb'])
+        last = short['renders'][-1]
+        self.assertEqual((last['width'], last['height'], last['fps']), (640,360,30))
+        self.assertTrue(last['preview_url'].endswith('/v-bbb/preview.png'))
+        self.assertTrue(last['video_url'].endswith('/v-bbb/output.mp4'))
+        self.assertTrue(last['csv_url'].endswith('/v-bbb/frame_values.csv'))
+        self.assertLess(len(json.dumps(short)), len(json.dumps(full)))
+        self.assertEqual(self.request('/api/projects/../renders')[0], 400)
+
     def test_driver_save_is_new_revision_and_stale_write_rejected(self):
         route='/api/projects/'+self.project.name+'/revisions'
         base=store.load_revision(self.project)['id']

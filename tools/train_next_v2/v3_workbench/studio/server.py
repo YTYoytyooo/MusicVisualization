@@ -35,16 +35,12 @@ def source_catalog():
     return {'analyses': analyses, 'v2_projects': legacy, 'library': analysis_store.library()}
 
 
-def project_payload(path, revision_id=None, source_system=None):
-    r = load_revision(path, revision_id)
-    driver = source_system or r.get('source_system')
-    p = load_project(path, system=driver)
-    from .store import systems_metadata
-    revisions = [load_revision(path, f.parent.name) for f in sorted((path / 'revisions').glob('r[0-9]*/revision.json'))]
+def render_history(path, project_id):
+    """Also used by the polling client, independent of the motion cache."""
     renders = []
     for f in sorted((path / 'renders').glob('v-*/render.json'), reverse=True):
         item = read_json(f)
-        prefix = f"/media/{p['id']}/renders/{item['id']}"
+        prefix = f"/media/{project_id}/renders/{item['id']}"
         if item.get('video_file'):
             item['video_url'] = prefix + '/' + item['video_file']
         if item.get('csv_file'):
@@ -61,6 +57,16 @@ def project_payload(path, revision_id=None, source_system=None):
         renders.append(item)
     # Consumers choose the last matching item as the newest. UUID order is random.
     renders.sort(key=lambda item: (item.get('created_at', ''), item['id']))
+    return renders
+
+
+def project_payload(path, revision_id=None, source_system=None):
+    r = load_revision(path, revision_id)
+    driver = source_system or r.get('source_system')
+    p = load_project(path, system=driver)
+    from .store import systems_metadata
+    revisions = [load_revision(path, f.parent.name) for f in sorted((path / 'revisions').glob('r[0-9]*/revision.json'))]
+    renders = render_history(path, p['id'])
     systems = systems_metadata(path)
     for item in systems:
         item['raw_csv_url'] = f"/api/projects/{p['id']}/raw?source_system={item['id']}"
@@ -162,6 +168,10 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                     query = parse_qs(url.query)
                     revision = query.get('revision', [None])[0]
                     self.json_response(project_payload(project, revision, query.get('source_system', [None])[0]))
+                elif len(parts) == 4 and parts[:2] == ['api', 'projects'] and parts[3] == 'renders':
+                    project = resolve_project(root, parts[2])
+                    project_id = load_project(project)['id']
+                    self.json_response({'project_id': project_id, 'renders': render_history(project, project_id)})
                 elif len(parts) == 4 and parts[:2] == ['api', 'projects'] and parts[3] == 'raw':
                     import csv
                     import io

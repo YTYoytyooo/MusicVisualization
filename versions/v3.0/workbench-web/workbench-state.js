@@ -55,6 +55,39 @@
   function shouldAutoSelectProject(startSerial,currentSerial,hasProject,loading){
     return startSerial===currentSerial&&!hasProject&&!loading;
   }
+  // Observing a terminal job does not imply its output reached the editor.
+  // A failed fetch, busy save or project switch leaves the update pending.
+  function createJobUpdates(){
+    const seen = new Set(), outputs = new Set();
+    let projects = false;
+    return {
+      completed(job, owner, initial = false){
+        if (seen.has(job.id)) return;
+        seen.add(job.id);
+        if (initial) return;
+        if (job.kind === "render" || job.kind === "preview") {
+          if (owner) outputs.add(owner);
+        } else if (["analyze","import_v2","import_analysis","import-v2","import-analysis"].includes(job.kind)) {
+          projects = true;
+        }
+      },
+      async flush(refreshProjects, current, fetchOutputs, applyOutputs){
+        if (projects) {
+          await refreshProjects();
+          projects = false;
+        }
+        const target = current();
+        if (!target || !outputs.has(target.id)) return;
+        const result = await fetchOutputs(target.id);
+        const latest = current();
+        if (!latest || latest.id !== target.id || latest.serial !== target.serial) return;
+        if (result.project_id !== target.id || !Array.isArray(result.renders))
+          throw new Error("返回的输出记录与当前作品不匹配");
+        applyOutputs(result.renders);
+        outputs.delete(target.id);
+      }
+    };
+  }
   function createProjectRequestQueue(){
     const tails=new Map();
     return {
@@ -108,5 +141,5 @@
       throw new Error('无法保存本地草稿，已阻止切换。请保存为正式修订，或修复浏览器存储后重试。');
     return true;
   }
-  return {writeDraft,draftCopies,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createProjectRequestQueue,createMediaSeeks,outputDownloads,prepareSwitch};
+  return {writeDraft,draftCopies,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createJobUpdates,createProjectRequestQueue,createMediaSeeks,outputDownloads,prepareSwitch};
 });

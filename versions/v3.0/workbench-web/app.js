@@ -7,7 +7,7 @@
     drawCache:new WeakMap(),seriesCache:new WeakMap(),extentFor:StudioTimeline.createExtentCache(), overviewDrag:null,
     displayWindow:0,displayReference:null,
     time: 0, preview: null, selectedRender: null, busy: false,
-    terminalJobs: new Set(), loadSerial: 0, polling: false, editingId: null,
+    jobUpdates: StudioWorkbenchState.createJobUpdates(), loadSerial: 0, polling: false, editingId: null,
     plotGeometry: [], handles: [], drag: null, loading: false,
     undoStack: [], redoStack: [], tx: null, confirmQueue: [], finalizing: null,
     confirmPromise: null, confirmEpoch: 0, requestSeq: 0, txCounter: 0, localFrame: null,
@@ -1197,7 +1197,7 @@
       return u.origin === location.origin && ["http:", "https:"].includes(u.protocol) ? u.href : null;
     } catch { return null; }
   }
-  function renderOutputs() {
+  function renderOutputs(preservePosition = false) {
     const select = $("render-select");
     const completed = (state.data.renders || []).filter(r =>
       r.video_url && ["success", "succeeded", "completed", "complete", "done"].includes(String(r.status).toLowerCase()));
@@ -1211,7 +1211,7 @@
     const matching = completed.filter(r => r.revision === revisionId());
     const r = completed.find(r=>r.id===state.selectedRender?.id) || matching[matching.length - 1] || completed[completed.length - 1];
     select.value = r ? r.id : "";
-    if(state.selectedRender?.id!==r?.id || !$("video").getAttribute("src"))selectRender(select.value);
+    if(state.selectedRender?.id!==r?.id || !$("video").getAttribute("src"))selectRender(select.value, preservePosition);
     else {
       state.selectedRender=r;
       renderDownloadLinks();
@@ -1241,13 +1241,15 @@
       if(output.error)item.append(node("small",String(output.error),"danger"));history.append(item);
     }
   }
-  function selectRender(id) {
+  function selectRender(id, preservePosition = false) {
     state.selectedRender = (state.data.renders || []).find(r => r.id === id) || null;
     const r = state.selectedRender;
     const video = $("video");
     video.pause();
     state.mediaSeeks.clear(video);
-    state.deferredVideoSeek=false;
+    // The first background result can arrive mid-edit. Its start is not
+    // the user's requested song position, even if this is a short clip.
+    state.deferredVideoSeek=Boolean(r && preservePosition);
     const src = r && safeMediaUrl(r.video_url);
     video.hidden = !src;
     $("video-empty").hidden = Boolean(src);
@@ -1924,28 +1926,110 @@
     const range=viewRange();
     ctx.fillStyle="#a3b2c9";ctx.fillText(clock(range.start),left,bottom+20);ctx.fillText(clock(range.end),right-70,bottom+20);
   }
-  async function pollJobs() {
+  function jobActions(job, status, terminal) {
+    const actions=node("div",undefined,"job-actions");
+    if (!terminal) {
+      const cancel = node("button",status==="cancelling"?"取消中…":"取消","quiet");
+      cancel.disabled=status==="cancelling";
+      cancel.onclick = run(async () => {
+        cancel.disabled=true;cancel.textContent="取消中…";
+        try{await api("/api/jobs/" + urlId(job.id) + "/cancel", {});}
+        catch(error){cancel.disabled=false;cancel.textContent="取消";throw error;}
+      });
+      actions.append(cancel);
+    }
+    const log=node("button","日志","quiet");
+    log.dataset.action="log";
+    log.onclick=run(async()=>{
+      const result=await api("/api/jobs/"+urlId(job.id)+"/log?limit=16384");
+      $("job-log").textContent=(result.truncated?"（仅显示最近日志）\n":"")+(result.text||"此任务暂无日志。");
+      $("job-log-dialog").showModal();
+    });actions.append(log);
+    if(["failed","cancelled","canceled","interrupted"].includes(status)){
+      const retry=node("button","重试","quiet");
+      retry.onclick=run(async()=>{
+        retry.disabled=true;
+        try{await api("/api/jobs/"+urlId(job.id)+"/retry",{});
+          notice("已按原任务的冻结参数创建重试任务。");}
+        finally{retry.disabled=false;}
+      });actions.append(retry);
+    }
+    return actions;
+  }
+  function updateJobRow(row, job, status, terminal) {
+    const info = node("div");
+    info.append(node("strong", job.name || jobLabels[job.kind] || job.kind || job.type || job.id));
+    info.append(node("p", job.error || job.message || stageLabels[job.stage] || job.stage || job.id));
+    const progressBox = node("div"), p = node("progress"); p.max = 1;
+    const value = job.ratio ?? job.progress?.ratio ?? job.progress;
+    if (job.stage==="verifying"&&!terminal) p.setAttribute("aria-label","正在核验音视频");
+    else if (typeof value === "number") p.value = value > 1 ? value / 100 : value;
+    else if (terminal) p.value = 1;
+    progressBox.append(p); progressBox.append(node("p", statusLabels[status] || status, "job-state"));
+    if(job.details?.total){
+      const unit=job.details.unit||({embedding:"音频片段",inference:"情绪采样",planning:"节点",rendering:"帧"}[job.stage])||"项";
+      const done=status==="succeeded" ? job.details.total : job.details.done;
+      progressBox.append(node("p","已完成 "+done+" / "+job.details.total+" "+unit,"hint"));
+    }
+    // Preserve the action elements through progress updates, including
+    // keyboard focus, modal return targets and pending button actions.
+    if (row.dataset.status !== status) {
+      const returnFocus = row.contains(document.activeElement);
+      row.dataset.status = status;
+      row.replaceChildren(info, progressBox, jobActions(job, status, terminal));
+      if (returnFocus) row.querySelector('[data-action="log"]').focus({preventScroll:true});
+    } else {
+      row.children[0].replaceWith(info);
+      row.children[1].replaceWith(progressBox);
+    }
+  }
+  function renderJobRows(visible, owner, scope) {
+    const list = $("jobs-list");
+    if (!visible.length) {
+      const message = scope === "current" ? "当前项目暂无任务。可切换“所有项目”查看其他任务。" : "尚无任务。";
+      if (list.textContent !== message) list.replaceChildren(node("p",message,"muted"));
+      return;
+    }
+    const ids = new Set(visible.map(job=>job.id));
+    const previous = new Map();
+    for (const row of [...list.children]) {
+      if (ids.has(row.dataset.jobId)) previous.set(row.dataset.jobId,row);
+      else row.remove();
+    }
+    visible.forEach((job,index) => {
+      const row = previous.get(job.id) || node("div",undefined,"job");
+      const signature = JSON.stringify(job);
+      if (row.jobSignature !== signature) {
+        const status = String(job.status || "unknown").toLowerCase();
+        row.dataset.jobId = job.id;
+        row.dataset.projectId = owner(job) || "";
+        updateJobRow(row,job,status,terminalStates.includes(status));
+        row.jobSignature = signature;
+      }
+      if (list.children[index] !== row) list.insertBefore(row,list.children[index] || null);
+    });
+  }
+  async function pollJobs(initial=false) {
     if (document.hidden || state.polling) return;
     state.polling = true;
     try {
       const data = await api("/api/jobs?view=summary");
-      const jobs = data.jobs || [], list = $("jobs-list");
+      const jobs = data.jobs || [];
       const owner=job=>job.project_id||job.payload?.project_id||job.result?.project_id;
       const active=job=>!terminalStates.includes(String(job.status||"").toLowerCase());
       const current=state.data?.project.id,scope=$("jobs-scope").value;
       const filtered=jobs.filter(job=>scope==="all"||(current&&owner(job)===current))
         .sort((a,b)=>String(b.created_at||"").localeCompare(String(a.created_at||"")));
-      const visible=new Set((state.jobsExpanded?filtered:filtered.filter((job,index)=>index<5||active(job))).map(job=>job.id));
+      const visible=state.jobsExpanded?filtered:filtered.filter((job,index)=>index<5||active(job));
       const others=jobs.filter(job=>active(job)&&owner(job)!==current).length;
       $("jobs-other-active").hidden=scope==="all"||!others;
       $("jobs-other-active").textContent="其他项目 / 尚未建成项目还有 "+others+" 项活动任务。选择“所有项目”可查看，不会因筛选而停止。";
-      $("jobs-summary").textContent="显示 "+visible.size+" / "+filtered.length+" 项 · "+
+      $("jobs-summary").textContent="显示 "+visible.length+" / "+filtered.length+" 项 · "+
         (state.jobsExpanded?"完整历史":"最近 5 项及所有活动任务")+" · 每 2 秒刷新";
-      $("jobs-more").hidden=filtered.length<=visible.size&&!state.jobsExpanded;
+      $("jobs-more").hidden=filtered.length<=visible.length&&!state.jobsExpanded;
       $("jobs-more").textContent=state.jobsExpanded?"收起":"显示更多（"+filtered.length+"）";
-      list.replaceChildren();
-      if (!visible.size) list.append(node("p",scope==="current"?"当前项目暂无任务。可切换“所有项目”查看其他任务。":"尚无任务。","muted"));
-      let changed = false;
+      renderJobRows(visible,owner,scope);
+      // Filters affect only presentation. Every job can finish an earlier request.
       for (const job of jobs) {
         const status = String(job.status || "unknown").toLowerCase(), terminal = terminalStates.includes(status);
         for (const record of state.candidatePlans.values()) {
@@ -1959,65 +2043,26 @@
           if (["succeeded","completed","success"].includes(status)) requestVisualPlan();
           else $("visual-plan-state").textContent = "真实规划未完成：" + (job.error || status);
         }
-        if (terminal && !state.terminalJobs.has(job.id)) { state.terminalJobs.add(job.id); changed = true; }
-        // Filters affect only presentation; every job still drives plan completion above.
-        if(!visible.has(job.id))continue;
-        const row = node("div", undefined, "job"), info = node("div");
-        row.dataset.jobId=job.id;row.dataset.projectId=owner(job)||"";row.dataset.status=status;
-        info.append(node("strong", job.name || jobLabels[job.kind] || job.kind || job.type || job.id));
-        info.append(node("p", job.error || job.message || stageLabels[job.stage] || job.stage || job.id)); row.append(info);
-        const progressBox = node("div"), p = node("progress"); p.max = 1;
-        const value = job.ratio ?? job.progress?.ratio ?? job.progress;
-        if (job.stage==="verifying"&&!terminal) p.setAttribute("aria-label","正在核验音视频");
-        else if (typeof value === "number") p.value = value > 1 ? value / 100 : value;
-        else if (terminal) p.value = 1;
-        progressBox.append(p); progressBox.append(node("p", statusLabels[status] || status, "job-state")); row.append(progressBox);
-        if(job.details?.total){
-          const unit=job.details.unit||({embedding:"音频片段",inference:"情绪采样",planning:"节点",rendering:"帧"}[job.stage])||"项";
-          const done=status==="succeeded" ? job.details.total : job.details.done;
-          progressBox.append(node("p","已完成 "+done+" / "+job.details.total+" "+unit,"hint"));
-        }
-        const actions=node("div",undefined,"job-actions");
-        if (!terminal) {
-          const cancel = node("button",status==="cancelling"?"取消中…":"取消","quiet");
-          cancel.disabled=status==="cancelling";
-          cancel.onclick = run(async () => {
-            cancel.disabled=true;cancel.textContent="取消中…";
-            try{await api("/api/jobs/" + urlId(job.id) + "/cancel", {});}
-            catch(error){cancel.disabled=false;cancel.textContent="取消";throw error;}
-          });
-          actions.append(cancel);
-        }
-        const log=node("button","日志","quiet");
-        log.onclick=run(async()=>{
-          const result=await api("/api/jobs/"+urlId(job.id)+"/log?limit=16384");
-          $("job-log").textContent=(result.truncated?"（仅显示最近日志）\n":"")+(result.text||"此任务暂无日志。");
-          $("job-log-dialog").showModal();
-        });actions.append(log);
-        if(["failed","cancelled","canceled","interrupted"].includes(status)){
-          const retry=node("button","重试","quiet");
-          retry.onclick=run(async()=>{
-            retry.disabled=true;
-            try{await api("/api/jobs/"+urlId(job.id)+"/retry",{});
-              notice("已按原任务的冻结参数创建重试任务。");}
-            finally{retry.disabled=false;}
-          });actions.append(retry);
-        }
-        row.append(actions);
-        list.append(row);
-      }
-      if (changed) {
-        await refreshProjects();
-        if (state.data && !state.loading && !state.busy) {
-          const id = projectId(), rev = revisionId(), serial = state.loadSerial, sourceSystem = state.sourceSystem;
-          const fresh = await api(projectRoute() + "?revision=" + urlId(rev));
-          if (!state.loading && !state.busy && state.loadSerial === serial && state.sourceSystem === sourceSystem && projectId() === id && revisionId() === rev) {
-            state.data.renders = fresh.renders; renderOutputs();
-          }
+        if (terminal) {
+          const id = owner(job);
+          const isOutput = job.kind === "render" || job.kind === "preview";
+          // The first project load already includes earlier outputs.
+          const covered = initial === true && (isOutput
+            ? !state.data && !state.loading
+            : !id || state.projects.some(project => project.id === id));
+          state.jobUpdates.completed(job, id, covered);
         }
       }
+      await state.jobUpdates.flush(
+        async () => { await refreshProjects(); invalidateSources(); },
+        () => state.data && !state.loading && !state.busy ? {id:projectId(),serial:state.loadSerial} : null,
+        id => api("/api/projects/" + urlId(id) + "/renders"),
+        renders => { state.data.renders = renders; renderOutputs(true); }
+      );
+      $("jobs-warning").hidden = true;
     } catch (error) {
-      $("jobs-list").replaceChildren(node("p", "任务状态暂时无法读取：" + error.message, "danger"));
+      $("jobs-warning").textContent = "更新暂时失败，保留上次结果并自动重试。" + error.message;
+      $("jobs-warning").hidden = false;
     } finally { state.polling = false; }
   }
 
@@ -2390,7 +2435,10 @@
   for(const id of ["video","compare-video"])$(id).addEventListener("loadedmetadata",()=>{
     updateComparison();
     if(id==="video"&&state.data&&state.selectedRender){
-      if(state.deferredVideoSeek){state.deferredVideoSeek=false;seek(state.time);}
+      if(state.deferredVideoSeek){
+        state.deferredVideoSeek=false;
+        if($("audio").paused)seek(state.time);
+      }
       else seek($("video").currentTime+videoOffset(),"video");
     }
   });
@@ -2469,7 +2517,7 @@
   updateDraft();
   run(async () => {
     const startSerial=state.loadSerial;
-    await refreshProjects(); await pollJobs();
+    await refreshProjects(); await pollJobs(true);
     if (state.projects.length&&StudioWorkbenchState.shouldAutoSelectProject(startSerial,state.loadSerial,Boolean(state.data),state.loading))
       await loadProject(state.projects[0].id);
   })();
