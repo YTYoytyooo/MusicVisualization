@@ -186,8 +186,8 @@ test("a queued pause cannot undo a later explicit seek or a seek from the other 
 });
 test("only the current source may publish a pause and a pending play cannot rewind it",()=>{
   const h=harness(20,1),{audio,video}=h.elements;
-  h.seek(20.5); video.settle(); video.play(); video.advance(.6);
-  audio.play(); video.emit("play"); assert.equal(audio.paused,false);
+  h.seek(20.5); video.settle(); audio.settle(); video.play(); video.advance(.6);
+  audio.play(); audio.settle(); video.emit("play"); assert.equal(audio.paused,false);
   audio.advance(4.849); audio.pause(); video.emit("pause"); assert.equal(h.state.time,4.849);
   video.play(); video.src="other"; video.advance(.9); video.pause();
   assert.equal(h.state.time,4.849);
@@ -224,6 +224,28 @@ test("media ticks leave an in-progress time entry alone while the clock still ad
   playhead.value="11.0"; h.state.editingTime=true;
   audio.play(); audio.advance(2); h.advance(1); audio.advance(2.134); audio.pause();
   assert.equal(playhead.value,"11.0"); assert.equal(h.state.time,2.134);
+});
+test("editor and native seeks align both players at the same absolute song position",()=>{
+  const h=harness(20,1),{audio,video}=h.elements;
+  h.seek(20.25); assert.equal(video.currentTime,.25); assert.equal(audio.currentTime,20.25);
+  audio.settle(); video.settle();
+  audio.currentTime=20.75; audio.settle(); assert.equal(video.currentTime,.75);
+  video.settle(); video.currentTime=.5; video.settle(); audio.settle();
+  assert.equal(audio.currentTime,20.5);
+  h.seek(3); audio.settle(); video.settle(); assert.equal(h.state.time,3);
+  audio.play(); audio.advance(4); h.advance(50); assert.equal(video.seeking,false);
+  h.seek(6); audio.settle(); audio.advance(6.5); audio.pause();
+  assert.equal(h.state.time,6.5);
+});
+test("late audio metadata, direct switches and stops hand off without continuous seeks",()=>{
+  const h=harness(20,1),{audio,video}=h.elements;
+  audio.duration=NaN; video.emit("loadedmetadata"); assert.equal(h.state.time,20);
+  audio.duration=30; audio.emit("loadedmetadata"); audio.settle(); assert.equal(audio.currentTime,20);
+  video.play(); video.advance(.625); h.advance(1); assert.equal(audio.seeking,false);
+  audio.play(); assert.equal(video.paused,true); assert.equal(audio.currentTime,20.625);
+  audio.settle(); audio.advance(20.75); h.advance(56); assert.equal(video.currentTime,.625);
+  video.play(); assert.equal(audio.paused,true); assert.equal(video.currentTime,.75);
+  video.settle(); video.advance(.875); video.pause(); assert.equal(audio.currentTime,20.875);
 });
 console.log(JSON.stringify({suite:"media-seek",passed:checks.filter(x=>x.passed).length,
   total:checks.length,checks},null,2));

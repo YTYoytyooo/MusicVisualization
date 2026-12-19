@@ -1208,6 +1208,8 @@
         select.append(o);
       }
       select.value = data.revision.id;
+      state.mediaSeeks.clear($("audio"));
+      state.editingTime=false;
       $("audio").src = "/media/" + urlId(id) + "/audio";
       $("playhead").max = data.project.duration;
       renderEdits();
@@ -1637,16 +1639,21 @@
       // Metadata may arrive after an explicit whole-song seek. Keep that request
       // authoritative instead of adopting the newly loaded clip's start time.
       state.deferredVideoSeek=Boolean(state.selectedRender&&$("video").readyState<1);
-      const media = !$("audio").paused || $("video").hidden ? $("audio") : $("video");
-      if (Number.isFinite(media.duration)) {
-        const offset = media === $("video") ? videoOffset() : 0;
-        if(media===$("video")&&(state.time<offset||state.time>offset+media.duration)){
-          state.playback = null;
-          media.pause();$("compare-video").pause();
-          // The clip cannot play this song position; prepare the whole-song audio.
-          state.mediaSeeks.set($("audio"),state.time);
-        }
-        state.mediaSeeks.set(media,state.time-offset);
+      const video=$("video");
+      if(!video.paused && state.selectedRender && Number.isFinite(video.duration) &&
+         (state.time<videoOffset() || state.time>videoOffset()+video.duration)){
+        state.playback=null;
+        video.pause();$("compare-video").pause();
+      }
+    }
+    // Both native play buttons should start at the editor position. Align the
+    // idle side at an explicit seek or stop, never on every playback frame.
+    if (!source || $(source).paused) {
+      if(source!=="audio" && Number.isFinite($("audio").duration))
+        state.mediaSeeks.set($("audio"),state.time);
+      if(source!=="video" && state.selectedRender) {
+        if($("video").readyState<1) state.deferredVideoSeek=true;
+        else state.mediaSeeks.set($("video"),state.time-videoOffset());
       }
     }
     if(state.comparing&&source!=="audio")syncComparison(state.time,!$("video").paused);
@@ -2552,6 +2559,10 @@
     const media=$(id), other=$(id==="audio"?"video":"audio");
     media.addEventListener("play",()=>{
       if (media.paused || state.loading || !state.data) return;
+      if(!other.paused && !media.seeking) {
+        const local=other.currentTime+(id==="audio"?videoOffset():-videoOffset());
+        if(local>=0&&local<media.duration)state.mediaSeeks.set(media,local);
+      }
       stopPlaybackFrame();
       state.playback={id,media,src:media.src,nextPaint:0};
       other.pause();
@@ -2597,6 +2608,9 @@
     if (state.playback?.media!==media || media.paused) state.playback=null;
     $(id==="audio"?"video":"audio").pause();
     seek(media.currentTime+(id==="video"?videoOffset():0),id);
+  });
+  $("audio").addEventListener("loadedmetadata",()=>{
+    if(state.data&&$("audio").paused)state.mediaSeeks.set($("audio"),state.time);
   });
   for(const id of ["video","compare-video"])$(id).addEventListener("loadedmetadata",()=>{
     updateComparison();
