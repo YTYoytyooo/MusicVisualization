@@ -1192,10 +1192,10 @@
       $("loop-enabled").checked=false;$("loop-a").value=0;$("loop-b").value=Math.min(10,data.project.duration);
       state.viewport={start:0,end:data.project.duration};state.axisCache={};
       updateViewportLabel();
-      state.compare=null;state.comparing=false;
+      state.compare=null;
       $("compare-video").pause();$("compare-video").removeAttribute("src");
       $("compare-enabled").checked=false;
-      $("comparison-panel").hidden=true;
+      updateComparison();
       $("playhead").value = "0";
       $("clock").textContent = clock(0);
       $("project-title").textContent = data.project.name || id;
@@ -1350,18 +1350,34 @@
     const a=renderBounds(state.selectedRender,$("video")),b=renderBounds(state.compare,$("compare-video"));
     return {start:Math.max(a.start,b.start),end:Math.min(a.end,b.end),a,b};
   }
-  function updateComparison() {
-    state.comparing=$("compare-enabled").checked;
-    $("comparison-panel").hidden=!state.comparing;
-    const audible=$("compare-sound").value;
-    $("video").muted=state.comparing&&audible==="reference";
-    $("compare-video").muted=!state.comparing||audible!=="reference";
-    if(!state.comparing)$("compare-video").pause();
+  function loopFitsComparison(media,start,end) {
+    if(media!==$("video")||!state.comparing)return true;
     const range=comparisonRange();
-    $("compare-status").textContent=!range ? "请选择两个已有视频；不会自动生成或假设原版。" :
-      range.end<=range.start ? "两段视频尚无可播放的重叠区间，请等待媒体载入或更换参考。" :
-      "共同歌曲时间 "+clock(range.start)+" — "+clock(range.end)+" · 仅一侧有声";
-    $("compare-play").disabled=!range||range.end<=range.start;
+    return range&&start>=range.start&&end<=range.end+1e-3;
+  }
+  function updateComparison() {
+    const requested=$("compare-enabled").checked, main=$("video"), ref=$("compare-video");
+    const range=comparisonRange();
+    let reason="";
+    if(!range) reason="请选择主视频和参考视频。";
+    else if(state.selectedRender.id===state.compare.id) reason="两侧是同一视频，请更换参考视频。";
+    else if(main.error||ref.error) reason="视频加载失败，请检查输出文件或更换视频。";
+    else if(main.readyState<1||ref.readyState<1) reason="等两侧视频载入后即可确认重叠区间。";
+    else if(!(range.end>range.start)) reason="两段视频没有重叠区间，请更换参考视频。";
+    const active=requested&&!reason;
+    $("comparison-panel").hidden=!requested;
+    $("compare-status").textContent=reason||
+      "共同歌曲时间 "+clock(range.start)+" – "+clock(range.end)+" · 同步播放时仅一侧有声";
+    $("compare-play").disabled=!active;
+    $("compare-sound").disabled=!active;
+    if(!active)ref.pause();
+    // A pending or invalid comparison must not mute the only playable stream.
+    if(active&&!state.comparing)state.originalMuted=main.muted;
+    if(active)main.muted=$("compare-sound").value==="reference";
+    else if(state.comparing)main.muted=state.originalMuted;
+    ref.muted=!active||$("compare-sound").value!=="reference";
+    state.comparing=active;
+    if(active)syncComparison(main.currentTime+videoOffset(),!main.paused);
   }
   function syncComparison(absolute,play=false) {
     if(!state.comparing||state.syncingMedia)return;
@@ -1369,12 +1385,33 @@
     state.syncingMedia=true;
     try {
       const time=Math.max(range.start,Math.min(range.end,absolute));
-      for(const [media,bounds] of [[$("video"),range.a],[$("compare-video"),range.b]]) {
-        if(Number.isFinite(media.duration)&&Math.abs(media.currentTime-(time-bounds.start))>.09)
-          state.mediaSeeks.set(media,time-bounds.start);
+      const main=$("video"),ref=$("compare-video");
+      // Paused scrubbing keeps the primary timeline free even when the
+      // reference covers only a few seconds of a much longer song.
+      const stop=play&&absolute>=range.end;
+      if(play&&(time!==absolute||stop)){
+        state.mediaSeeks.set(main,time-range.a.start);
+        if(stop)main.pause();
+        seek(time,"video");
       }
-      if(absolute>=range.end){$("video").pause();$("compare-video").pause();}
-      else if(play&&$("compare-video").paused)$("compare-video").play().catch(()=>notice("参考视频未能播放，请检查生成结果。",true));
+      const position=time-range.b.start;
+      const drift=Math.abs(ref.currentTime-position);
+      if(!play||stop) {
+        ref.pause();
+        if(drift>.0005)state.mediaSeeks.set(ref,position);
+        return;
+      }
+      if(ref.playbackRate!==main.playbackRate)ref.playbackRate=main.playbackRate;
+      if(ref.paused||(!ref.seeking&&drift>.09))state.mediaSeeks.set(ref,position);
+      if(ref.paused){
+        const clip=state.compare,primary=state.selectedRender;
+        ref.play().catch(error=>{
+          if(error.name==="AbortError"||!state.comparing||clip!==state.compare||primary!==state.selectedRender)return;
+          $("compare-enabled").checked=false;
+          updateComparison();
+          notice("参考视频未能播放，已退出对照。请检查生成结果。",true);
+        });
+      }
     } finally {state.syncingMedia=false;}
   }
   function viewRange() {
@@ -1770,7 +1807,9 @@
     const start=Number($("loop-a").value),end=Number($("loop-b").value);
     if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<=start||end>state.data.project.duration){
       $("loop-enabled").checked=false;notice("循环区间必须位于歌曲内且 B 点晚于 A 点。",true);return false;}
-    if(start<offset||end>offset+media.duration){$("loop-enabled").checked=false;notice("当前视频片段不覆盖整个 A/B 区间，请切换至音频或更长视频。",true);return false;}
+    if(!loopFitsComparison(media,start,end)){
+      $("loop-enabled").checked=false;notice("A/B 区间超出了两个视频的共同范围，已停止循环。",true);return false;}
+    if(start<offset||end>offset+media.duration+1e-3){$("loop-enabled").checked=false;notice("当前视频片段不覆盖整个 A/B 区间，请切换至音频或更长视频。",true);return false;}
     if(media.currentTime+offset>=end){state.mediaSeeks.set(media,start-offset);seek(start,media===$("audio")?"audio":"video");return true;}
     return false;
   }
@@ -2309,22 +2348,24 @@
       await pollJobs();
     }finally{state.busy=false;updateDraft();}
   });
+  for(const id of ["video","compare-video"]) $(id).addEventListener("error",updateComparison);
   $("compare-enabled").onchange=updateComparison;
   $("compare-sound").onchange=updateComparison;
   $("compare-render").onchange=()=>{
     const render=state.data?.renders.find(r=>r.id===$("compare-render").value);
     state.compare=render||null;
-    const media=$("compare-video");media.pause();
+    const media=$("compare-video");media.pause();state.mediaSeeks.clear(media);
     const src=safeMediaUrl(render?.video_url);
     if(src)media.src=src;else{media.removeAttribute("src");media.load();}
     updateComparison();
   };
   $("compare-play").onclick=run(async()=>{
     const range=comparisonRange();
-    if(!range||range.end<=range.start)throw new Error("请先选择具有共同歌曲时间区间的两个视频。");
+    if(!state.comparing||!range||range.end<=range.start)throw new Error("请先选择具有共同歌曲时间区间的两个视频。");
     $("audio").pause();
     const time=state.time>=range.start&&state.time<range.end?state.time:range.start;
-    seek(time);syncComparison(time,true);await $("video").play();
+    seek(time);
+    if($("video").paused)await $("video").play();
   });
   $("compare-pause").onclick=()=>{$("video").pause();$("compare-video").pause();};
   $("close-log").onclick=()=>$("job-log-dialog").close();
@@ -2593,7 +2634,7 @@
     if(id==="video"&&(state.time<offset||state.time>offset+media.duration))return;
     if($("loop-enabled").checked){
       if(Number.isFinite(start)&&Number.isFinite(end)&&end>start&&start>=offset&&
-          end<=state.data.project.duration&&end<=offset+media.duration+1e-3){
+          end<=state.data.project.duration&&end<=offset+media.duration+1e-3&&loopFitsComparison(media,start,end)){
         state.mediaSeeks.set(media,start-offset);seek(start,id);
         media.play().catch(error=>notice("循环播放未能继续："+error.message,true));return;
       }

@@ -19,7 +19,7 @@ function functionSource(name) {
 function harness(offset=0, duration=1) {
   function media(src, length) {
     const events = {}; let position=0;
-    return {src, duration:length, readyState:1, paused:true, hidden:false, seeking:false,
+    return {src, duration:length, readyState:1, paused:true, hidden:false, seeking:false, muted:false, playbackRate:1,
       get currentTime() {return position;},
       set currentTime(v) {position=Math.max(0,Math.min(length,v)); this.seeking=true;},
       get ended() {return position>=length;},
@@ -37,9 +37,11 @@ function harness(offset=0, duration=1) {
   }
   const elements = {audio:media("audio",30), video:media("clip",duration),
     "compare-video":media("reference",30), playhead:{}, clock:{},
+    "compare-enabled":{checked:false},"compare-sound":{value:"reference"},
+    "comparison-panel":{},"compare-play":{},"compare-status":{},
     "loop-enabled":{checked:false}, "loop-a":{value:offset}, "loop-b":{value:offset+duration}};
   const state = {data:{project:{duration:30}},time:0,comparing:false,syncingMedia:false,
-    selectedRender:{actual_start:offset,actual_end:offset+duration}, compare:{actual_start:0,actual_end:30},
+    selectedRender:{id:"primary",actual_start:offset,actual_end:offset+duration}, compare:{id:"reference",actual_start:0,actual_end:30},
     mediaSeeks:S.createMediaSeeks?.(),deferredVideoSeek:false};
   const frames=new Map(), positions=[]; let serial=0;
   const context = {state, $:id=>elements[id], videoOffset:()=>offset, clock:String,
@@ -48,11 +50,11 @@ function harness(offset=0, duration=1) {
     cancelAnimationFrame:key=>frames.delete(key),
     drawPosition:()=>positions.push(state.time),
     drawTimeline:()=>assert.fail("a media tick should not redraw the charts"),
-    notice:()=>{}, updateComparison:()=>{}, Number, Math};
+    notice:()=>{}, Number, Math};
   vm.createContext(context);
   const events = source.slice(source.indexOf('  $("audio").addEventListener("timeupdate"'),
     source.indexOf('  window.addEventListener("pagehide"'));
-  vm.runInContext(["renderBounds","comparisonRange","syncComparison","seek","enforceLoop"]
+  vm.runInContext(["renderBounds","comparisonRange","loopFitsComparison","updateComparison","syncComparison","seek","enforceLoop"]
     .map(functionSource).join("\n") + "\n" + events, context);
   return {state, elements, seek:context.seek, sync:context.syncComparison, frames,positions,context,
     advance(now){for(const [id,fn] of [...frames]){ frames.delete(id); fn(now); }}};
@@ -246,6 +248,40 @@ test("late audio metadata, direct switches and stops hand off without continuous
   audio.settle(); audio.advance(20.75); h.advance(56); assert.equal(video.currentTime,.625);
   video.play(); assert.equal(audio.paused,true); assert.equal(video.currentTime,.75);
   video.settle(); video.advance(.875); video.pause(); assert.equal(audio.currentTime,20.875);
+});
+test("missing, identical, failed and disjoint references never silence playable video",()=>{
+  const h=harness(20,1),e=h.elements;
+  e["compare-enabled"].checked=true;
+  for (const ref of [null,h.state.selectedRender,{id:"other",actual_start:1,actual_end:2}]) {
+    h.state.compare=ref; h.context.updateComparison();
+    assert.equal(e.video.muted,false); assert.equal(e["compare-play"].disabled,true);
+  }
+  h.state.compare={id:"other",actual_start:20,actual_end:21};
+  h.context.updateComparison(); assert.equal(e.video.muted,true);
+  e["compare-video"].error={code:3}; h.context.updateComparison();
+  assert.equal(e.video.muted,false);assert.equal(e["compare-video"].muted,true);
+  e.video.muted=true; e["compare-video"].error=null; h.context.updateComparison();
+  e["compare-enabled"].checked=false; h.context.updateComparison(); assert.equal(e.video.muted,true);
+});
+test("paused comparison positions are exact, and only active playback enforces the overlap",()=>{
+  const h=harness(0,30),e=h.elements;
+  h.state.compare={id:"other",actual_start:10,actual_end:13};
+  e["compare-enabled"].checked=true;h.context.updateComparison();
+  h.seek(5); e.video.settle(); assert.equal(e.video.currentTime,5);
+  h.seek(10.071);assert.ok(Math.abs(e["compare-video"].currentTime-.071)<1e-9);
+  e.video.settle();e.video.playbackRate=1.25;e.video.play();assert.equal(e["compare-video"].playbackRate,1.25);
+  e.video.advance(13.08);h.advance(0);
+  assert.equal(e.video.paused,true);assert.equal(e["compare-video"].paused,true);
+  assert.equal(e.video.currentTime,13);assert.equal(h.state.time,13);assert.equal(e.audio.currentTime,13);
+  h.seek(28);e.video.settle();assert.equal(e.video.currentTime,28);assert.equal(h.state.time,28);
+});
+test("a loop outside the reference interval cannot bounce between two starts",()=>{
+  const h=harness(0,30),e=h.elements;
+  h.state.compare={id:"other",actual_start:10,actual_end:13};
+  e["compare-enabled"].checked=true;h.context.updateComparison();
+  e["loop-enabled"].checked=true;e["loop-a"].value=5;e["loop-b"].value=6;
+  h.seek(10.2);e.video.settle();e.video.play();h.advance(1);
+  assert.equal(e["loop-enabled"].checked,false);assert.equal(e.video.currentTime,10.2);
 });
 console.log(JSON.stringify({suite:"media-seek",passed:checks.filter(x=>x.passed).length,
   total:checks.length,checks},null,2));
