@@ -219,6 +219,18 @@
     if(first>=stop)return null;
     return {first,stop,count:stop-first,start:first/fps,end:stop/fps};
   }
+  function outputSource(project,systems,sourceSystem,render){
+    if(!render)return {};
+    const driver=render.source_system;
+    const source=(systems||[]).find(item=>item.id===driver);
+    const sameHash=(a,b)=>typeof a==="string"&&/^[0-9a-f]{64}$/i.test(a)&&a===b;
+    if(!source?.raw_csv_url||!source.alignment||source.alignment!==render.source_alignment||
+        !sameHash(project?.audio_sha256,render.audio_sha256)||
+        !sameHash(source.raw_sha256,render.raw_sha256)||!sameHash(source.model_sha256,render.model_sha256))
+      return {warning:"无法核对视频的原始预测来源。请检查输出记录，勿用当前预测替代。"};
+    if(driver===sourceSystem)return {same:true};
+    return {driver,url:source.raw_csv_url+"&render_id="+encodeURIComponent(render.id)};
+  }
   function outputDownloads(systems,sourceSystem,render){
     const source=(systems||[]).find(item=>item.id===sourceSystem);
     return [["下载原始预测（"+sourceSystem+"）",source?.raw_csv_url],["下载当前视频",render?.video_url],
@@ -262,5 +274,5 @@
       throw new Error('无法保存本地草稿，已阻止切换。请保存为正式修订，或修复浏览器存储后重试。');
     return true;
   }
-  return {writeDraft,draftCopies,otherRevisionDrafts,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createJobUpdates,createProjectRequestQueue,sameRecording,createMediaSeeks,watchAudioSeek,outputFrames,outputDownloads,describeOutput,prepareSwitch};
+  return {writeDraft,draftCopies,otherRevisionDrafts,holdDraft,removeDraftCopy,preserveSelection,shouldAutoSelectProject,createJobUpdates,createProjectRequestQueue,sameRecording,createMediaSeeks,watchAudioSeek,outputFrames,outputSource,outputDownloads,describeOutput,prepareSwitch};
 });

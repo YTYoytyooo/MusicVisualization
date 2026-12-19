@@ -158,6 +158,8 @@ canvas#timeline{touch-action:none}
 .output-row{overflow-wrap:anywhere}
 #download-raw:empty,#download-links:empty{display:none}
 #download-source{border-top:1px solid var(--line);margin:16px 0 0;padding-top:12px}
+#download-origin{overflow-wrap:anywhere}
+#download-origin.danger{color:var(--danger)}
 .audition{padding:12px 0 4px;margin-top:12px;border-top:1px solid var(--line)}
 .audition h3{font-size:13px;margin:0}
 .audition .field-row{max-width:440px}

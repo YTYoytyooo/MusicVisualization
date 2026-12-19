@@ -1,6 +1,6 @@
 "use strict";
 const assert=require("node:assert/strict");
-const {describeOutput,outputDownloads}=require("../../workbench-web/workbench-state.js");
+const {describeOutput,outputDownloads,outputSource}=require("../../workbench-web/workbench-state.js");
 const settings={width:640,height:360,fps:30,start:12.04,end:14.08,mode:"analysis"};
 const media_check={method:"ffmpeg-full-decode",width:640,height:360,fps:30,frames:62,audio_samples:91136};
 const base={id:"clip",revision:"r1",kind:"render",status:"succeeded",actual_start:361/30,actual_end:423/30,
@@ -39,4 +39,19 @@ assert.equal(downloads.get("下载制作平滑基线"),"/baseline");
 assert.equal(downloads.get("下载运动计划 CSV"),"/motion");
 assert.equal(downloads.get("下载运动计划 JSON"),"/plan");
 assert.equal(new Map(links).get("下载运动计划 CSV"),undefined);
+const project={audio_sha256:"a".repeat(64)};
+const system={id:"b01",raw_csv_url:"/raw?source_system=b01",alignment:"native",
+  model_sha256:"b".repeat(64),raw_sha256:"c".repeat(64)};
+const record={...base,...project,model_sha256:system.model_sha256,raw_sha256:system.raw_sha256,
+  source_alignment:system.alignment};
+assert.deepEqual(outputSource(project,[system],"b01",record),{same:true});
+assert.deepEqual(outputSource(project,[system],"b00",record),
+  {driver:"b01",url:"/raw?source_system=b01&render_id=clip"});
+for(const key of ["audio_sha256","raw_sha256","model_sha256","source_alignment","source_system"]){
+  for(const wrong of [undefined,"d".repeat(64)]){
+    const source=outputSource(project,[system],"b00",{...record,[key]:wrong});
+    assert.match(source.warning,/无法核对/);
+    assert.equal(source.url,undefined);
+  }
+}
 console.log("Output range, snapshot, nonstandard settings, evidence and download checks passed");

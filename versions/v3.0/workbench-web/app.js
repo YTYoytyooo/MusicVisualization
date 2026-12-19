@@ -1492,6 +1492,27 @@
     const links = $("download-links");
     links.replaceChildren();
     $("download-raw").replaceChildren();
+    const origin=$("download-origin"),scope=$("download-scope");
+    origin.hidden=scope.hidden=!r;
+    origin.replaceChildren();
+    scope.replaceChildren();
+    if(r){
+      const source=StudioWorkbenchState.outputSource(state.data.project,state.data.systems,state.sourceSystem,r);
+      origin.classList.toggle("danger",Boolean(source.warning));
+      if(source.warning)origin.textContent=source.warning;
+      else if(source.same)origin.textContent="此视频与当前编辑器使用同一份原始预测。";
+      else{
+        const href=safeMediaUrl(source.url);
+        if(href){
+          const a=node("a","下载此视频的整曲原始预测（"+source.driver+"）");
+          a.href=href;a.download="";
+          origin.append(a);
+        }
+      }
+      const frames=Number.isInteger(r.frames)&&r.frames>0?"（"+r.frames+" 帧）":"";
+      scope.textContent="逐帧数值只覆盖所选视频"+frames+"。生效情绪和制作计划按整曲导出。"+
+        (r.baseline_csv_url?"制作平滑基线保留人工修改前的数值。":"");
+    }
     const downloads=StudioWorkbenchState.outputDownloads(state.data.systems,state.sourceSystem,r);
     for (const [index,[label, value]] of downloads.entries()) {
       const href = safeMediaUrl(value);

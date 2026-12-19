@@ -5,7 +5,7 @@ import mimetypes
 from pathlib import Path
 import secrets
 from urllib.parse import urlparse, parse_qs, unquote
-from .store import (ROOT, SAFE_ID, DEFAULT_PROJECTS, list_projects, load_project, load_revision,
+from .store import (ROOT, SAFE_ID, DEFAULT_PROJECTS, digest, list_projects, load_project, load_revision,
                     read_json, resolve_project, save_revision, project_lock, RevisionConflict)
 from .pipeline import (RENDER_FIELDS, timeline_payload, validate_render_options, validate_preview,
                        cached_visual_plan, planning_key)
@@ -52,6 +52,26 @@ def output_path(project, render_id, filename):
     if path.resolve() != path:
         raise ValueError('输出文件路径与记录不匹配')
     return path
+
+
+def check_output_source(path, render_id, system):
+    """Bind an archive download to its source, even if the editor switched drivers."""
+    if not system or not SAFE_ID.fullmatch(system):
+        raise ValueError('缺少有效的输出驱动编号')
+    record = read_json(output_path(path, render_id, 'render.json'))
+    project = load_project(path, system=system)
+    if (not isinstance(record, dict) or record.get('id') != render_id or
+            record.get('source_system') != system or
+            not project.get('alignment') or record.get('source_alignment') != project['alignment']):
+        raise ValueError('视频与原始预测的来源或时间基准不一致')
+    for name in ('audio_sha256', 'model_sha256', 'raw_sha256'):
+        expected = project.get(name)
+        if (not isinstance(expected, str) or len(expected) != 64 or
+                any(c not in '0123456789abcdefABCDEF' for c in expected) or record.get(name) != expected):
+            raise ValueError('无法核对视频与原始预测的来源，请检查输出记录')
+    audio = (path / project['audio_file']).resolve()
+    if not audio.is_relative_to(path.resolve()) or digest(audio) != project['audio_sha256']:
+        raise ValueError('音频与生成视频时的记录不一致')
 
 
 def _output_record(project, project_id, render_id):
@@ -238,7 +258,15 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                     import io
                     from .store import load_raw
                     path = resolve_project(root, parts[2])
-                    system = parse_qs(url.query).get('source_system',[None])[0]
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    system = query.get('source_system',[None])[0]
+                    filename = 'original_predictions.csv'
+                    if 'render_id' in query:
+                        if len(query['render_id']) != 1 or len(query.get('source_system', [])) != 1:
+                            raise ValueError('请指定唯一的输出和驱动模型')
+                        render_id = query['render_id'][0]
+                        check_output_source(path, render_id, system)
+                        filename = f'{render_id}_{system}_original_predictions.csv'
                     raw = load_raw(path,system=system)
                     stream = io.StringIO(newline='')
                     writer = csv.writer(stream)
@@ -248,7 +276,7 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                     data = stream.getvalue().encode('utf-8-sig')
                     self.send_response(200)
                     self.send_header('Content-Type','text/csv; charset=utf-8')
-                    self.send_header('Content-Disposition','attachment; filename="original_predictions.csv"')
+                    self.send_header('Content-Disposition',f'attachment; filename="{filename}"')
                     self.send_header('Content-Length',str(len(data)))
                     self.send_header('Cache-Control','no-store')
                     self.end_headers()

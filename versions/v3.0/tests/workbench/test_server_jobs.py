@@ -34,9 +34,9 @@ class ServerJobTests(unittest.TestCase):
         self.project = store.create_project(self.root/'works', 'contract', audio, None, None,
             {'duration':1., 'tempo':120., 'beat_times':[0., .5]}, systems={
                 'b01': {'values':[[.2,.3],[.4,.5]], 'times_us':[0,500000], 'step_us':500000,
-                        'model_sha256':'one'},
+                        'model_sha256':'1'*64},
                 'v2': {'values':np.zeros((10,2)), 'times_us':np.arange(10)*100000,
-                       'step_us':100000, 'model_sha256':'two'}}, source_system='b01',
+                       'step_us':100000, 'model_sha256':'2'*64}}, source_system='b01',
             provenance={'kind':'synthetic'})
         self.http = server.make_server(self.root/'works', 0, start_queue=False)
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
@@ -246,6 +246,35 @@ class ServerJobTests(unittest.TestCase):
         self.assertEqual(len(rows),11)
         self.assertTrue(rows[2].startswith('0.1,'))
         self.assertEqual(store.load_revision(self.project)['source_system'],'b01')
+
+    def test_historical_source_download_requires_matching_identity(self):
+        p = store.load_project(self.project,system='v2')
+        url = '/api/projects/'+self.project.name+'/raw?source_system=v2'
+        manifest = self.project/'renders/v-old/render.json'
+        record = {k:p[k] for k in ('source_system','audio_sha256','raw_sha256','model_sha256')}
+        record.update(id='v-old',source_alignment=p['alignment'])
+        store.atomic_json(manifest,record)
+        archived = url+'&render_id=v-old'
+        status, data, headers = self.request(archived)
+        self.assertEqual(status,200)
+        self.assertEqual(data,self.request(url)[1])
+        self.assertIn('v-old_v2_original_predictions.csv',headers['Content-Disposition'])
+        for wrong in (archived+'&render_id=v-two', archived+'&source_system=b01',
+                      url+'&render_id=', archived.replace('=v2','=b01')):
+            self.assertEqual(self.request(wrong)[0],400)
+        for key in record:
+            store.atomic_json(manifest,{**record,key:'f'*64})
+            self.assertEqual(self.request(archived)[0],400,key)
+        store.atomic_json(manifest,record)
+        audio = self.project/p['audio_file']
+        audio.write_bytes(audio.read_bytes()+b'changed')
+        self.assertEqual(self.request(archived)[0],400)
+        audio.write_bytes(audio.read_bytes()[:-7])
+        self.assertEqual(self.request(archived)[0],200)
+        raw = self.project/p['systems']['v2']['file']
+        raw.write_bytes(raw.read_bytes()+b'changed')
+        self.assertEqual(self.request(archived)[0],400)
+        self.assertEqual(store.load_project(self.project)['source_system'],'b01')
 
     def manager(self):
         with patch.object(jobs.threading,'Thread'):
