@@ -6,7 +6,7 @@
     sourceSystem:"", comparisons:new Set(), sources:{analyses:[],v2_projects:[],library:[]},
     drawCache:new WeakMap(),seriesCache:new WeakMap(),extentFor:StudioTimeline.createExtentCache(), overviewDrag:null,
     displayWindow:0,displayReference:null,
-    time: 0, preview: null, selectedRender: null, busy: false,
+    markers:new Map(), playbackFrame:null, time: 0, preview: null, selectedRender: null, busy: false,
     jobUpdates: StudioWorkbenchState.createJobUpdates(), loadSerial: 0, polling: false, editingId: null,
     plotGeometry: [], handles: [], drag: null, loading: false,
     undoStack: [], redoStack: [], tx: null, confirmQueue: [], finalizing: null,
@@ -804,6 +804,7 @@
     const signature=state.data?motionAutoSignature(visibleEdits(),motion):null;
     const ready=motion.engine==="flow-v1"&&plan?.times_us?.length&&signature===state.motionSignature;
     canvas.dataset.ready=String(Boolean(ready));
+    trackCursor(canvas,w,ready);
     const status=$("motion-plan-state");
     status.dataset.engine=motion.engine;
     status.dataset.sensitivity=ready?String(plan.config?.sensitivity??motion.sensitivity):"";
@@ -858,9 +859,10 @@
       }
       ctx.restore();
     }
-    const x=viewX(state.time,left,right);
-    if(x>=left&&x<=right){ctx.strokeStyle="#ffd393";ctx.beginPath();ctx.moveTo(x,15);ctx.lineTo(x,122);ctx.stroke();}
     ctx.fillStyle="#a3b2c9";ctx.fillText(clock(range.start),left,140);ctx.fillText(clock(range.end),right-70,140);
+    readMotion(plan);
+  }
+  function readMotion(plan) {
     const current=StudioMotion.sampleFrame(plan,Math.round(state.time*1e6));
     $("motion-frame").textContent=clock(state.time)+" · "+({auto:"自动",manual:"人工",transition:"过渡"}[current.source]||current.source)+
       " · "+current.components.map(c=>StudioMotion.labels[c.mode]+" "+Math.round(c.weight*100)+"% / 速度 "+c.params.speed.toFixed(3)+
@@ -1337,7 +1339,7 @@
           state.mediaSeeks.set(media,time-bounds.start);
       }
       if(absolute>=range.end){$("video").pause();$("compare-video").pause();}
-      else if(play)$("compare-video").play().catch(()=>notice("参考视频未能播放，请检查生成结果。",true));
+      else if(play&&$("compare-video").paused)$("compare-video").play().catch(()=>notice("参考视频未能播放，请检查生成结果。",true));
     } finally {state.syncingMedia=false;}
   }
   function viewRange() {
@@ -1371,9 +1373,9 @@
     if(!edit)throw new Error("请先在修改记录中选择一条修改，再定位它的影响范围。");
     const start=((edit.time_us??edit.start_us)-(edit.transition_in_us||0))/1e6;
     const end=((edit.time_us??edit.end_us)+(edit.transition_out_us||0))/1e6;
-    // seek below paints both the new viewport and playhead synchronously.
+    // A viewport change needs both the chart and the playhead in one paint.
     const margin=Math.max(.2,(end-start)*.15);setViewport(start-margin,end+margin,false);
-    seek((edit.time_us??edit.start_us)/1e6);
+    seek((edit.time_us??edit.start_us)/1e6, null, true);
   }
   function populateFields() {
     const emotion = $("edit-layer").value === "emotion";
@@ -1566,10 +1568,35 @@
     else { edit.start_us = seconds("edit-start"); edit.end_us = seconds("edit-end"); }
     return edit;
   }
-  function seek(time, source) {
+  function trackCursor(canvas,width,ready) {
+    const marker=canvas.nextElementSibling;
+    if (!ready) {
+      marker.hidden=true;
+      state.markers.delete(canvas.id);
+      return;
+    }
+    const whole=canvas.id==="overview", left=whole?10:52, right=width-(whole?10:15);
+    const track={marker,whole,left,right,scale:canvas.clientWidth/width};
+    state.markers.set(canvas.id,track);
+    moveMarker(track);
+  }
+  function moveMarker({marker,whole,left,right,scale}) {
+    const x=whole ? left+state.time/(state.data.project.duration||1)*(right-left) :
+      viewX(state.time,left,right);
+    marker.hidden=x<left||x>right;
+    if (!marker.hidden) marker.style.transform="translateX("+(x*scale)+"px)";
+  }
+  function drawPosition() {
+    for (const track of state.markers.values()) moveMarker(track);
+    if (state.preview?.times?.length) readEmotion(state.preview);
+    if (state.markers.has("motion-timeline")) readMotion(state.motionPreview);
+    drawAcoustic(true);
+    drawLegacyReference(true);
+  }
+  function seek(time, source, repaint=false) {
     const duration = state.data ? state.data.project.duration : 0;
     state.time = Math.min(duration, Math.max(0, Number(time) || 0));
-    $("playhead").value = state.time.toFixed(3);
+    if(!source || !state.editingTime) $("playhead").value = state.time.toFixed(3);
     $("clock").textContent = clock(state.time);
     if (!source) {
       // A pause event may still be queued when a new editor command arrives.
@@ -1590,7 +1617,7 @@
       }
     }
     if(state.comparing&&source!=="audio")syncComparison(state.time,!$("video").paused);
-    drawTimeline();
+    if (repaint) drawTimeline(); else drawPosition();
   }
   function sampleAt(times,target){
     let lo=0,hi=times.length;while(lo<hi){const mid=(lo+hi)>>1;if(times[mid]<=target)lo=mid+1;else hi=mid;}
@@ -1607,7 +1634,9 @@
     ctx.font="11px sans-serif";return {canvas,ctx,width,height};
   }
   function drawOverview(){
-    const {ctx,width}=fitPlot("overview",58),t=state.preview;if(!state.data||!t?.times?.length)return;
+    const {canvas,ctx,width}=fitPlot("overview",58),t=state.preview;
+    trackCursor(canvas,width,state.data&&t?.times?.length);
+    if(!state.data||!t?.times?.length)return;
     const total=state.data.project.duration||1,left=10,right=width-10;
     for(const [channel,color] of [[0,"#78e0ca"],[1,"#82b8ff"]]){
       const values=channelValues(t,"effective",channel);
@@ -1623,7 +1652,6 @@
     }
     const range=viewRange(),a=left+range.start/total*(right-left),b=left+range.end/total*(right-left);
     ctx.fillStyle="#78e0ca20";ctx.fillRect(a,2,b-a,54);ctx.strokeStyle="#78e0ca";ctx.strokeRect(a,2,b-a,54);
-    ctx.fillStyle="#f6cf8d";ctx.fillRect(left+state.time/total*(right-left),3,1,52);
     ctx.fillStyle="#a3b2c9";ctx.fillText("整曲概览 · 拖动选择范围",14,54);
   }
   function acousticTimes(acoustic){
@@ -1643,16 +1671,16 @@
     }
     return cache.get("acoustic-extent");
   }
-  function drawAcoustic(){
+  function drawAcoustic(readOnly=false){
     const acoustic=state.data?.timeline?.acoustic,times=acousticTimes(acoustic);
     if(!times?.length){$("acoustic-readout").textContent="当前项目没有独立声学测量；不从情绪数值推算。";
-      if(!$("acoustic-timeline").closest("details").open)return;
+      if(readOnly===true||!$("acoustic-timeline").closest("details").open)return;
       const {ctx}=fitPlot("acoustic-timeline",180);
       ctx.fillStyle="#a3b2c9";ctx.fillText("暂无独立声学数据",12,40);return;}
     const index=sampleAt(times,state.time),fmt=(v,d=2)=>Number.isFinite(v)?v.toFixed(d):"—";
     $("acoustic-readout").textContent="声学测量：RMS "+fmt(acoustic.rms_amplitude?.[index],4)+
       " · "+fmt(acoustic.rms_dbfs?.[index],1)+" dBFS · 频谱重心 "+fmt(acoustic.spectral_centroid_hz?.[index],0)+" Hz";
-    if(!$("acoustic-timeline").closest("details").open)return;
+    if(readOnly===true||!$("acoustic-timeline").closest("details").open)return;
     const {ctx,width}=fitPlot("acoustic-timeline",180);
     for(const [row,key,label,color] of [[0,"rms_dbfs","声学强度 · dBFS","#e8bc7d"],[1,"spectral_centroid_hz","频谱重心 · Hz","#7aa8de"]]){
       const values=acoustic[key];if(!Array.isArray(values)||values.length!==times.length)continue;
@@ -1668,17 +1696,23 @@
       ctx.stroke();
     }
   }
-  function drawLegacyReference(){
+  function drawLegacyReference(readOnly=false){
     if(!$("legacy-reference-details").open)return;
-    const {ctx,width}=fitPlot("legacy-reference",255),data=state.data?.timeline?.legacy_reference;
-    ctx.fillStyle="#a3b2c9";
-    if(!data?.times_us?.length||!data.values?.length){ctx.fillText("本作品没有旧模型附加维度记录。",12,40);$("legacy-reference-values").textContent="暂无历史参考；不填充或推算。";return;}
-    const times=data.times_us.map(t=>t/1e6),index=sampleAt(times,state.time),fields=data.fields||[];
+    const data=state.data?.timeline?.legacy_reference;
+    const {ctx,width}=readOnly===true ? {} : fitPlot("legacy-reference",255);
+    if(ctx)ctx.fillStyle="#a3b2c9";
+    if(!data?.times_us?.length||!data.values?.length){
+      if(ctx)ctx.fillText("本作品没有旧模型附加维度记录。",12,40);
+      $("legacy-reference-values").textContent="暂无历史参考；不填充或推算。";return;}
+    const times=acousticTimes(data),index=sampleAt(times,state.time),fields=data.fields||[];
     const names={energy:"旧模型能量估计",tension:"旧模型紧张度估计（未独立验证）",brightness:"旧模型明亮度估计"};
-    $("legacy-reference-note").textContent=(data.source_note||"保留原 V2 模型估计。")+" 仅为历史参考，不作为新 V3 情绪真值或声学测量；紧张度未独立验证，不参与当前作品控制。";
+    if(ctx)$("legacy-reference-note").textContent=(data.source_note||"保留原 V2 模型估计。")+" 仅为历史参考，不作为新 V3 情绪真值或声学测量；紧张度未独立验证，不参与当前作品控制。";
     const readout=[];
     ["energy","tension","brightness"].forEach((field,row)=>{
       const column=fields.indexOf(field);if(column<0)return;
+      const value=data.values[index]?.[column];
+      readout.push(names[field]+" "+(Number.isFinite(value)?value.toFixed(3):"—"));
+      if(!ctx)return;
       const values=data.values.map(value=>value[column]),top=22+row*82,bottom=top+52,left=58,right=width-15;
       ctx.fillStyle="#a3b2c9";ctx.fillText(names[field],left,top-7);ctx.fillText("1",10,top+4);ctx.fillText("−1",4,bottom);
       ctx.strokeStyle=["#e8bc7d","#bc9bd9","#7aa8de"][row];ctx.lineWidth=1;ctx.beginPath();let started=false,priorY=0;
@@ -1687,7 +1721,7 @@
         const x=viewX(times[i],left,right),y=bottom-(value+1)/2*(bottom-top);if(x<left||x>right)continue;
         if(!started){ctx.moveTo(x,y);started=true;}else{ctx.lineTo(x,priorY);ctx.lineTo(x,y);}priorY=y;
       }
-      ctx.stroke();const value=values[index];readout.push(names[field]+" "+(Number.isFinite(value)?value.toFixed(3):"—"));
+      ctx.stroke();
     });
     $("legacy-reference-values").textContent=clock(state.time)+" · "+readout.join(" · ");
   }
@@ -1714,6 +1748,7 @@
     const t = state.preview;
     $("baseline-legend").hidden=!state.smoothing.enabled||!t?.baseline;
     state.plotGeometry = []; state.handles = [];
+    trackCursor(canvas,w,t?.times?.length);
     if (!t || !t.times || !t.times.length) {
       ctx.fillStyle = "#a3b2c9"; ctx.font = "13px sans-serif";
       ctx.fillText("分析完成后，这里将显示真实预测曲线。", 20, 70);
@@ -1811,9 +1846,6 @@
           ctx.fillStyle = "#ffd393"; ctx.beginPath(); ctx.arc(x, top + 3, 3, 0, Math.PI * 2); ctx.fill();
         }
       }
-      const x = viewX(state.time,left,right);
-      ctx.strokeStyle = "#f6cf8d"; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke();
       ctx.restore();
       ctx.fillStyle = "#a3b2c9";
       for (let n = 0; n < 5; n++) {
@@ -1822,6 +1854,9 @@
         ctx.fillText(clock(time).slice(0,range.span<10?8:5), Math.min(w - 40, tx - 12), bottom + 17);
       }
     }
+    readEmotion(t);
+  }
+  function readEmotion(t) {
     // Use the native song clock, not the preceding point of a decimated plot.
     const point = StudioTimeline.emotionAt(t, Math.round(state.time * 1e6));
     const sample = point ? -1 : sampleAt(t.times, state.time);
@@ -1843,6 +1878,7 @@
     ctx.scale(dpr,dpr); ctx.clearRect(0,0,w,h);
     const data = state.data?.timeline?.waveform || state.preview?.waveform;
     ctx.font = "11px sans-serif"; ctx.fillStyle = "#a3b2c9";
+    trackCursor(canvas,w,data?.times?.length&&data.peaks?.length);
     if (!data || !data.times?.length || !data.peaks?.length) {
       ctx.fillText("暂无音频波形数据，仍可使用音频播放器和下方曲线。", 12, 40);
       return;
@@ -1858,9 +1894,6 @@
       ctx.moveTo(x,38-height); ctx.lineTo(x,38+height);
     }
     ctx.stroke(); ctx.fillStyle="#a3b2c9"; ctx.fillText("波形",4,42);
-    const x=viewX(state.time,left,right);
-    if(x<left||x>right)return;
-    ctx.strokeStyle="#f6cf8d"; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(x,4); ctx.lineTo(x,72); ctx.stroke();
   }
   function shadeImpact(ctx, layer, field, left, right, top, bottom, duration) {
     const edit = state.tx?.candidate || visibleEdits().find(e => e.id === state.editingId);
@@ -1898,6 +1931,7 @@
   function drawVisual() {
     const canvas = $("visual-timeline");
     if (!canvas) return;
+    trackCursor(canvas,0,false);
     const ctx=canvas.getContext("2d"), w=Math.max(280,canvas.clientWidth), h=190, dpr=window.devicePixelRatio||1;
     canvas.width=Math.round(w*dpr); canvas.height=h*dpr; ctx.scale(dpr,dpr);
     ctx.font="11px sans-serif"; ctx.fillStyle="#a3b2c9";
@@ -1949,8 +1983,8 @@
         if(position===0)ctx.moveTo(x,y(p[key][i][index]));else ctx.lineTo(x,y(p[key][i][index]));});
       ctx.stroke();ctx.setLineDash([]);
     }
-    ctx.strokeStyle="#f6cf8d";ctx.lineWidth=1;ctx.beginPath();
-    const px=viewX(state.time,left,right);ctx.moveTo(px,top);ctx.lineTo(px,bottom);ctx.stroke();ctx.restore();
+    ctx.restore();
+    trackCursor(canvas,w,true);
     const range=viewRange();
     ctx.fillStyle="#a3b2c9";ctx.fillText(clock(range.start),left,bottom+20);ctx.fillText(clock(range.end),right-70,bottom+20);
   }
@@ -2325,7 +2359,15 @@
     notice("已提交视频生成任务。本次输出锁定当前修订，后续编辑不会改变它。"); await pollJobs();
   });
   $("render-select").onchange = event => selectRender(event.target.value);
-  $("playhead").onchange = event => seek(event.target.value);
+  $("playhead").oninput = () => { state.editingTime = true; };
+  $("playhead").onchange = event => {
+    state.editingTime = false;
+    seek(event.target.value === "" ? state.time : event.target.value);
+  };
+  $("playhead").onblur = () => {
+    state.editingTime = false;
+    $("playhead").value = state.time.toFixed(3);
+  };
   $("edit-form").addEventListener("focusin", event => {
     if (event.target.matches("input,select,textarea")) {
       try { beginTransaction(event.target.id); } catch (error) { notice(error.message, true); }
@@ -2425,21 +2467,44 @@
     updateDraft();
     drawTimeline();
   });
-  $("audio").addEventListener("timeupdate", () => {
-    if(enforceLoop($("audio")))return;
-    if (!$("audio").paused) seek($("audio").currentTime, "audio");
-  });
-  $("video").addEventListener("timeupdate", () => {
-    if(enforceLoop($("video"),videoOffset()))return;
-    if (!$("video").paused) seek($("video").currentTime + videoOffset(), "video");
-  });
+  $("audio").addEventListener("timeupdate", () => followMedia("audio"));
+  $("video").addEventListener("timeupdate", () => followMedia("video"));
+  function followMedia(id) {
+    const media=$(id), offset=id==="video"?videoOffset():0;
+    if(!state.data || state.loading || media.paused || media.ended ||
+       media.seeking || enforceLoop(media,offset)) return;
+    const time=media.currentTime+offset;
+    if (state.time!==time) seek(time,id);
+  }
+  function stopPlaybackFrame() {
+    if(state.playbackFrame!=null) cancelAnimationFrame(state.playbackFrame);
+    state.playbackFrame=null;
+  }
+  function schedulePlaybackFrame() {
+    const owner=state.playback;
+    if(!owner||owner.media.paused||document.hidden||state.playbackFrame!=null)return;
+    state.playbackFrame=requestAnimationFrame(now=>{
+      state.playbackFrame=null;
+      if(owner!==state.playback||owner.media.paused||owner.media.src!==owner.src||
+          document.hidden||state.loading)return;
+      // Wall time limits paint rate only. Stalls, seeks and playbackRate changes
+      // are represented by the native media clock, never extrapolated.
+      if(now>=owner.nextPaint){
+        followMedia(owner.id);
+        owner.nextPaint=now+32;
+      }
+      schedulePlaybackFrame();
+    });
+  }
   for (const id of ["audio","video"]) {
     const media=$(id), other=$(id==="audio"?"video":"audio");
     media.addEventListener("play",()=>{
       if (media.paused || state.loading || !state.data) return;
-      state.playback={media,src:media.src};
+      stopPlaybackFrame();
+      state.playback={id,media,src:media.src,nextPaint:0};
       other.pause();
       if (id==="video") syncComparison(media.currentTime+videoOffset(),true);
+      schedulePlaybackFrame();
     });
     media.addEventListener("pause",()=>{
       if (!media.paused) return;
@@ -2447,6 +2512,7 @@
       if (id==="video") $("compare-video").pause();
       if (owner?.media!==media) return;
       state.playback=null;
+      stopPlaybackFrame();
       // The last timeupdate can precede the real stop by a quarter second.
       // Leave seeking, natural ends and source changes to their own handlers.
       if (!state.data || state.loading || owner.src!==media.src ||
@@ -2543,7 +2609,10 @@
     $("editor-inspector").scrollTop = 0;
   });
   window.addEventListener("resize", drawTimeline);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) pollJobs(); });
+  document.addEventListener("visibilitychange", () => {
+    if(document.hidden)stopPlaybackFrame();
+    else { schedulePlaybackFrame(); pollJobs(); }
+  });
   populateFields();
   document.querySelector(".inspector").dataset.tab="emotion";
   for(const [mode,label] of Object.entries(StudioMotion.labels)){

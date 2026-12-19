@@ -59,3 +59,12 @@ canvas#timeline{touch-action:none}
 .point-values span span{color:var(--muted)}
 @media(max-width:700px){.point-values{align-items:stretch;flex-direction:column;gap:2px}.point-values strong{flex-shrink:0}}
 @media(max-width:700px){.model-driver{grid-template-columns:minmax(0,1fr)}.model-driver>.hint{margin:0}.editor-shortcuts>a{padding:8px 10px}}
+
+/* A position change never invalidates the expensive static canvas layers. */
+.plot-wrap{position:relative;min-width:0}
+.plot-marker{position:absolute;pointer-events:none;left:0;width:1px;background:#f6cf8d}
+#waveform+.plot-marker{top:4px;height:68px}
+#overview+.plot-marker{top:4px;height:50px;left:1px}
+#timeline+.plot-marker{top:22px;height:105px;box-shadow:0 145px #f6cf8d}
+#visual-timeline+.plot-marker{top:20px;height:135px}
+#motion-timeline+.plot-marker{top:15px;height:107px}

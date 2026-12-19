@@ -41,14 +41,21 @@ function harness(offset=0, duration=1) {
   const state = {data:{project:{duration:30}},time:0,comparing:false,syncingMedia:false,
     selectedRender:{actual_start:offset,actual_end:offset+duration}, compare:{actual_start:0,actual_end:30},
     mediaSeeks:S.createMediaSeeks?.(),deferredVideoSeek:false};
+  const frames=new Map(), positions=[]; let serial=0;
   const context = {state, $:id=>elements[id], videoOffset:()=>offset, clock:String,
-    drawTimeline:()=>{}, notice:()=>{}, updateComparison:()=>{}, Number, Math};
+    document:{hidden:false},
+    requestAnimationFrame:cb=>{frames.set(++serial,cb); return serial;},
+    cancelAnimationFrame:key=>frames.delete(key),
+    drawPosition:()=>positions.push(state.time),
+    drawTimeline:()=>assert.fail("a media tick should not redraw the charts"),
+    notice:()=>{}, updateComparison:()=>{}, Number, Math};
   vm.createContext(context);
   const events = source.slice(source.indexOf('  $("audio").addEventListener("timeupdate"'),
     source.indexOf('  window.addEventListener("pagehide"'));
   vm.runInContext(["renderBounds","comparisonRange","syncComparison","seek","enforceLoop"]
     .map(functionSource).join("\n") + "\n" + events, context);
-  return {state, elements, seek:context.seek, sync:context.syncComparison};
+  return {state, elements, seek:context.seek, sync:context.syncComparison, frames,positions,context,
+    advance(now){for(const [id,fn] of [...frames]){ frames.delete(id); fn(now); }}};
 }
 test("short clip: explicit whole-song 2 seconds survives async boundary seeked",()=>{
   const h=harness(); h.seek(2); h.elements.video.settle();
@@ -198,6 +205,25 @@ test("pausing the main video pauses the reference without rewinding to its local
   h.state.comparing=true; video.play(); video.advance(.74); video.pause();
   assert.equal(h.state.time,20.74); assert.equal(h.elements["compare-video"].paused,true);
   assert.equal(h.elements["compare-video"].currentTime,20.74);
+});
+test("frames follow only real playback, throttle paints and release on pause and hide",()=>{
+  const h=harness(20,1),{audio,video}=h.elements;
+  audio.play(); audio.advance(9); h.advance(4); assert.deepEqual(h.positions,[9]);
+  h.advance(120); assert.deepEqual(h.positions,[9]); // waiting for more media
+  audio.advance(10); h.advance(122); assert.equal(h.state.time,9);
+  h.advance(155); assert.equal(h.state.time,10);
+  video.play(); video.advance(.5); assert.equal(h.frames.size,1);
+  h.advance(184); assert.equal(h.state.time,20.5);
+  h.context.document.hidden=true; h.advance(221); assert.equal(h.frames.size,0);
+  video.advance(.6); video.emit("timeupdate"); assert.equal(h.state.time,20.6);
+  h.context.document.hidden=false; h.context.schedulePlaybackFrame(); h.context.schedulePlaybackFrame();
+  assert.equal(h.frames.size,1); video.pause(); assert.equal(h.frames.size,0);
+});
+test("media ticks leave an in-progress time entry alone while the clock still advances",()=>{
+  const h=harness(),{audio,playhead}=h.elements;
+  playhead.value="11.0"; h.state.editingTime=true;
+  audio.play(); audio.advance(2); h.advance(1); audio.advance(2.134); audio.pause();
+  assert.equal(playhead.value,"11.0"); assert.equal(h.state.time,2.134);
 });
 console.log(JSON.stringify({suite:"media-seek",passed:checks.filter(x=>x.passed).length,
   total:checks.length,checks},null,2));
