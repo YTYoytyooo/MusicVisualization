@@ -1,0 +1,117 @@
+"use strict";
+// Called by browser_smoke.py with a fresh test project and no job manager.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const {chromium} = require("playwright");
+const [port, chrome, screenshots] = process.argv.slice(2);
+assert.match(port, /^\d+$/);
+const origin = "http://127.0.0.1:" + port;
+const shot = (page, name) => screenshots && page.screenshot({
+  path: path.join(screenshots, name + ".png"), animations: "disabled"
+});
+
+async function ready(page, revision) {
+  await page.waitForFunction(id => !document.querySelector("#editor")?.inert &&
+    document.querySelector("#revision-select")?.value === id &&
+    document.querySelector("#source-system")?.value === "b01", revision);
+}
+
+async function edit(page, value) {
+  await page.bringToFront();
+  for (const [id, number] of [["edit-start", 4.25], ["edit-value", value]]) {
+    const input = page.locator("#" + id);
+    await input.fill(String(number));
+    await input.press("Enter");
+    await page.waitForFunction(() => document.querySelector("#draft-state").textContent.includes("草稿已修改") &&
+      !document.querySelector("#source-system").disabled);
+  }
+}
+
+async function workflow(browser) {
+  const ctx = await browser.newContext({viewport: {width: 1366, height: 800}, locale: "zh-CN"});
+  ctx.setDefaultTimeout(12000);
+  const errors = [], writes = [];
+  let interruptRead = true;
+  await ctx.route("**/*", async route => {
+    const request = route.request(), url = new URL(request.url());
+    if (url.origin !== origin) {
+      errors.push("Unexpected origin: " + url.origin);
+      return route.abort();
+    }
+    if (url.pathname.endsWith("/revisions") && request.method() === "POST")
+      writes.push(request.postDataJSON().base_revision);
+    if (interruptRead && url.searchParams.get("revision") === "r000001" && request.method() === "GET") {
+      interruptRead = false;
+      return route.fulfill({status: 503, json: {error: "受控回读故障"}});
+    }
+    await route.continue();
+  });
+  async function open(revision) {
+    const page = await ctx.newPage();
+    page.on("pageerror", e => errors.push(e.message));
+    await page.goto(origin, {waitUntil: "domcontentloaded"});
+    await ready(page, revision);
+    return page;
+  }
+  const a = await open("r000000"), b = await open("r000000");
+  await a.bringToFront();
+  await a.locator("#playhead").fill("1.5");
+  await a.locator("#playhead").press("Tab");
+  await a.waitForFunction(() => document.querySelector("#value-V").textContent === "V —");
+  assert.equal(await a.locator("#value-A").textContent(), "A 0.200");
+  await a.locator("#loop-a").fill("8.2");
+  await a.locator("#loop-b").fill("8.3");
+  await a.locator("#render-ab").click();
+  assert.match(await a.locator("#render-estimate").innerText(), /片段 · 3 帧 · 30 FPS/);
+  await shot(a, "range");
+  await edit(a, .34);
+  await edit(b, -.23);
+  await a.bringToFront();
+  await a.locator("#save-revision").click();
+  await a.locator("#save-recovery").waitFor({state: "visible"});
+  assert.match(await a.locator("#save-recovery").innerText(), /r000001/);
+  await a.locator("#save-recovery").scrollIntoViewIfNeeded();
+  await shot(a, "read-retry");
+  await a.locator("#recover-save").click();
+  await ready(a, "r000001");
+  assert.deepEqual(writes, ["r000000"]);
+  assert.equal(await a.locator("#loop-a").inputValue(), "8.2");
+  assert.equal(await a.locator("#loop-b").inputValue(), "8.3");
+  await b.bringToFront();
+  await b.locator("#save-revision").click();
+  await b.waitForFunction(() => document.querySelector("#notice").textContent.includes("版本已变化"));
+  await a.close();
+  await b.close();
+
+  const restored = await open("r000001");
+  await restored.setViewportSize({width: 390, height: 844});
+  await restored.locator("#other-drafts button").click();
+  await ready(restored, "r000000");
+  const restore = restored.getByRole("button", {name: "恢复草稿", exact: true});
+  await restore.scrollIntoViewIfNeeded();
+  await shot(restored, "historical-draft");
+  assert.equal(await restored.evaluate(() => document.documentElement.scrollWidth), 390);
+  await restore.click();
+  await restored.waitForFunction(() => document.querySelector("#notice").textContent.includes("已恢复并校验"));
+  await restored.locator("#save-revision").click();
+  await restored.locator("#action-accept").click();
+  await ready(restored, "r000002");
+  assert.deepEqual(writes, ["r000000", "r000000", "r000001"]);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+  console.log("PASS: independent gaps, A/B frames, read retry, conflicting edits and mobile draft recovery");
+}
+
+async function main() {
+  const browser = await chromium.launch({
+    headless: true, chromiumSandbox: true, executablePath: chrome || undefined,
+    args: ["--disable-background-networking", "--mute-audio", "--disable-sync"]
+  });
+  try {
+    console.log("Chromium", browser.version());
+    await workflow(browser);
+  } finally {
+    await browser.close();
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });
