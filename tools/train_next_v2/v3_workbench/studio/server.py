@@ -148,7 +148,9 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                 elif url.path == '/api/sources':
                     self.json_response(source_catalog())
                 elif parts == ['api', 'jobs']:
-                    self.json_response({'jobs': manager.list() if manager else []})
+                    # Keep the existing full-record interface for diagnostics.
+                    summary = parse_qs(url.query).get('view') == ['summary']
+                    self.json_response({'jobs': manager.list(view='summary' if summary else 'full') if manager else []})
                 elif len(parts) == 4 and parts[:2] == ['api', 'jobs'] and parts[3] == 'log':
                     if manager is None:
                         self.json_response({'error': '当前服务未启动任务队列'}, 503)

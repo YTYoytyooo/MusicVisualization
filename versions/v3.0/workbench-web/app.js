@@ -1928,7 +1928,7 @@
     if (document.hidden || state.polling) return;
     state.polling = true;
     try {
-      const data = await api("/api/jobs");
+      const data = await api("/api/jobs?view=summary");
       const jobs = data.jobs || [], list = $("jobs-list");
       const owner=job=>job.project_id||job.payload?.project_id||job.result?.project_id;
       const active=job=>!terminalStates.includes(String(job.status||"").toLowerCase());

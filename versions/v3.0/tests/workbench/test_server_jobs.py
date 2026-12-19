@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import wave
 import numpy as np
 from tools.train_next_v2.v3_workbench.studio import store, jobs, server
@@ -130,6 +130,79 @@ class ServerJobTests(unittest.TestCase):
             m=jobs.JobManager(self.root/'works')
         self.addCleanup(m.close)
         return m
+
+    def test_history_is_compact_and_active_status_is_always_reread(self):
+        m = self.manager()
+        item = {'id':'j-source', 'kind':'import_analysis', 'status':'succeeded', 'created_at':'a',
+                'launch':{'original_argv':['private']}, 'payload':{'analysis_dir':'private'},
+                'result':{'project_id':self.project.name}, 'details':{'done':1, 'total':1, 'extra':'private'}}
+        path = m.path(item['id'])
+        store.atomic_json(path, item)
+        summary, = m.list(view='summary')
+        self.assertEqual(summary['project_id'], self.project.name)
+        self.assertNotIn('private', json.dumps(summary))
+        summary['details']['done'] = 900
+        with patch.object(jobs, 'read_json', wraps=jobs.read_json) as read:
+            self.assertEqual(m.list(view='active'), [])
+            self.assertEqual(m.list(view='summary')[0]['details']['done'], 1)
+            read.assert_not_called()
+            self.assertEqual(m.list(), [item])
+            read.assert_called_once()
+        item.update(status='running', progress=.2)
+        store.atomic_json(path, item)
+        with patch.object(jobs, 'read_json', wraps=jobs.read_json) as read:
+            self.assertEqual(m.list(view='active'), [item])
+            self.assertEqual(m.list(view='summary')[0]['progress'], .2)
+            self.assertEqual(read.call_count, 2)
+        item['progress'] = .4
+        store.atomic_json(path, item)
+        m.cancel_path(item['id']).touch()
+        self.assertEqual(m.list(view='active'), [{**item, 'status':'cancelling'}])
+        self.assertEqual(m.list(view='summary')[0]['status'], 'cancelling')
+        item.update(status='failed', error='Authorization: Bearer private')
+        store.atomic_json(path, item)
+        self.assertNotIn('private', json.dumps(m.list(view='summary')))
+        self.assertEqual(m.list(), [item])
+        path.unlink()
+        self.assertEqual(m.list(view='summary'), [])
+        self.assertFalse(m._finished)
+
+    def test_polling_view_and_full_records_are_separate(self):
+        m = self.manager()
+        item = m.submit('render', {'project_id':self.project.name, 'revision':'r000000', 'options':{}})
+        m.cancel(item['id'])
+        with patch.object(server, 'JobManager', return_value=m):
+            http = server.make_server(self.root/'works', 0, start_queue=True)
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        with patch.object(self, 'http', http):
+            status, full, _ = self.request('/api/jobs')
+            self.assertEqual(status, 200)
+            self.assertEqual(full['jobs'], m.list())
+            status, compact, _ = self.request('/api/jobs?view=summary')
+            self.assertEqual(status, 200)
+            job, = compact['jobs']
+            self.assertEqual((job['id'], job['status'], job['project_id']),
+                             (item['id'], 'cancelled', self.project.name))
+            self.assertNotIn('launch', job)
+            self.assertNotIn('payload', job)
+
+    def test_polling_only_reaps_exited_launchers(self):
+        m = self.manager()
+        live = Mock()
+        live.poll.return_value = None
+        m.processes = {'done':Mock(), 'failed':Mock(), 'live':live}
+        m.processes['done'].poll.return_value = 0
+        m.processes['failed'].poll.return_value = 1
+        m._reap()
+        self.assertEqual(m.processes, {'live':live})
+        live.poll.return_value = 0
+        m._reap()
+        self.assertFalse(m.processes)
+        live.terminate.assert_not_called()
 
     def test_registered_command_inputs_cancel_retry_and_changed_input_rejected(self):
         m=self.manager()
