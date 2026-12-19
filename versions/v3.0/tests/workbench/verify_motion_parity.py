@@ -82,14 +82,7 @@ def renderer_checks():
                 limitation='Numeric integration only; no claim about perceived smoothness.')
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--out', required=True, type=Path)
-    args = parser.parse_args()
-    output = args.out.resolve()
-    assert output.is_relative_to(ROOT), 'Evidence must remain in Vm'
-    started = time.perf_counter()
-    inputs, motion, visual = {}, [], []
+def cached_cases(inputs, motion):
     works = ROOT / 'data/v3.0/works'
     for pid in ('p-51315e7a7fa2', 'p-25a57aae23c0'):
         path = works / pid
@@ -128,6 +121,27 @@ def main():
             motion.append(motion_case(pid + ':saved-manual', plan, revision['motion'], p['duration_us']))
         else:
             motion.append(motion_case(pid + ':saved-legacy', plan, revision['motion'], p['duration_us']))
+    visual_file = works / 'p-51315e7a7fa2/plans/c7d7e0484f21ace930dd1b5bbbf40dc3724782eaaa0f0103202abcb2bdf73117/plan.json'
+    saved = verified_cache(visual_file)
+    inputs[str(visual_file.relative_to(ROOT))] = digest(visual_file)
+    p = load_project(works / 'p-51315e7a7fa2', saved['source_system'])
+    assert saved['raw_sha256'] == p['raw_sha256'] and saved['model_sha256'] == p['model_sha256']
+    return saved
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--engineering-only', action='store_true',
+                        help='Use only the standalone fixtures, without local projects or cached plans.')
+    args = parser.parse_args()
+    output = args.out.resolve()
+    assert output.is_relative_to(ROOT), 'Evidence must remain in Vm'
+    started = time.perf_counter()
+    inputs, motion, visual = {}, [], []
+    visual_plans = []
+    if not args.engineering_only:
+        visual_plans.append(('cached-visual', cached_cases(inputs, motion)))
     synthetic = dict(times_us=[0, 4000000], auto=[
         frame('orbit', direction_deg=359, rotation=1), frame('orbit', direction_deg=1, rotation=-1)])
     mid = sample_frame(synthetic, 2000000, 'auto')['components'][0]['params']
@@ -142,15 +156,11 @@ def main():
                 transition_in_us=width, transition_out_us=width,
                 interpolation=easing, params={}, note='engineering fixture')])
             motion.append(motion_case(f'engineering:{easing}:{width}', synthetic, config, 4000000))
-    visual_file = works / 'p-51315e7a7fa2/plans/c7d7e0484f21ace930dd1b5bbbf40dc3724782eaaa0f0103202abcb2bdf73117/plan.json'
-    saved = verified_cache(visual_file)
-    inputs[str(visual_file.relative_to(ROOT))] = digest(visual_file)
-    p = load_project(works / 'p-51315e7a7fa2', saved['source_system'])
-    assert saved['raw_sha256'] == p['raw_sha256'] and saved['model_sha256'] == p['model_sha256']
     special = dict(times_us=[0, 4000000], states=[
         asdict(VisualState(hue_base=359, particle_count=200, trail_length=20)),
         asdict(VisualState(hue_base=1, particle_count=202, trail_length=22))])
-    for name, plan in [('cached-visual', saved), ('engineering:visual-short-arc-rounding', special)]:
+    visual_plans.append(('engineering:visual-short-arc-rounding', special))
+    for name, plan in visual_plans:
         times = queries(plan['times_us'])
         if name.startswith('engineering:'):
             times = sorted(set(times) | {999999, 1000000, 1000001, 2999999, 3000000, 3000001})

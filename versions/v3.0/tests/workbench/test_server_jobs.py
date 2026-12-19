@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 import wave
 import numpy as np
+from tools.train_next_v2.v3_studio import store as studio_store
 from tools.train_next_v2.v3_workbench.studio import store, jobs, server
 from tools.train_next_v2.v3_workbench.studio.paths import WORKSPACE, PYTHON
 
@@ -19,6 +20,13 @@ class ServerJobTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(dir=base)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        # Exercise the real launch digest against an isolated fixture. No
+        # production model, manifest, or inference is needed by this server.
+        self.manifest = self.root / 'manifest.json'
+        store.atomic_json(self.manifest, {'kind': 'synthetic', 'revision': 1})
+        manifest_patch = patch.object(studio_store, 'MANIFEST', self.manifest)
+        manifest_patch.start()
+        self.addCleanup(manifest_patch.stop)
         audio = self.root / 'tone.wav'
         with wave.open(str(audio), 'wb') as f:
             f.setnchannels(1); f.setsampwidth(2); f.setframerate(8000)
@@ -370,6 +378,17 @@ class ServerJobTests(unittest.TestCase):
         with audio.open('ab') as f: f.write(b'changed')
         with self.assertRaisesRegex(ValueError,'文件已变化'):
             m.retry(retried['id'])
+
+    def test_retry_rejects_manifest_changed_after_cancellation(self):
+        manager = self.manager()
+        item = manager.submit('render', {'project_id': self.project.name,
+                                         'revision': store.load_revision(self.project)['id']})
+        self.assertEqual(item['launch']['manifest_sha256'], store.digest(self.manifest))
+        jobs.verify_launch(item)
+        manager.cancel(item['id'])
+        store.atomic_json(self.manifest, {'kind': 'synthetic', 'revision': 2})
+        with self.assertRaisesRegex(ValueError, '模型清单已变化'):
+            manager.retry(item['id'])
 
     def test_shared_plans_respect_consumer_order(self):
         m=self.manager()
