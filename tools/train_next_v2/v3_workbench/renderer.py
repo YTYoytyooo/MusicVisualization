@@ -361,6 +361,11 @@ class VideoRenderer:
         self.fps = fps
         self.frame_idx = 0
         self.prediction_overlay = prediction_overlay
+        # Per-writer geometry and one clean background, never a composed frame.
+        # Both can be reconstructed after restoring a simulation checkpoint.
+        self._radial_weights = None
+        self._background_colors = None
+        self._background = None
 
         # mp4v 编码器：生成 .avi 临时文件，后续由 ffmpeg 合并音频并转为 .mp4
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
@@ -512,13 +517,6 @@ class VideoRenderer:
         dist 归一化到 [0, 1]（0=中心，1=角落），每个通道独立线性插值。
         背景刻意偏暗，为粒子和轨迹提供高对比度的展示空间。
         """
-        frame = np.zeros((self.H, self.W, 3), dtype=np.uint8)
-
-        cx, cy = self.W / 2.0, self.H / 2.0
-        Y_grid, X_grid = np.mgrid[0:self.H, 0:self.W]
-        dist = np.sqrt((X_grid - cx) ** 2 + (Y_grid - cy) ** 2)
-        dist /= (dist.max() + 1e-8)  # 归一化，防止除零
-
         h = visual_state.hue_base
         s = visual_state.saturation
         b = visual_state.brightness
@@ -526,13 +524,28 @@ class VideoRenderer:
         center_bgr = _hsv_to_bgr(h, s * 0.6, b * 0.4)          # 中心：低饱和/低亮
         edge_bgr = _hsv_to_bgr((h + 30) % 360.0, s * 0.4, b * 0.15)  # 边缘：更暗更淡
 
-        # 每通道独立插值（numpy 广播，一次操作完成全帧）
-        for c in range(3):
-            frame[:, :, c] = (
-                center_bgr[c] * (1.0 - dist) + edge_bgr[c] * dist
-            ).astype(np.uint8)
+        colors = (center_bgr, edge_bgr)
+        if colors == self._background_colors:
+            return self._background.copy()
 
-        return frame
+        # The original centre is (W/2, H/2). Pixel x is paired with W-x,
+        # so column zero and row zero are NOT repeated on the other side.
+        rows, cols = self.H // 2 + 1, self.W // 2 + 1
+        if self._radial_weights is None:
+            y, x = np.ogrid[:rows, :cols]
+            dist = np.sqrt((x - self.W / 2.) ** 2 + (y - self.H / 2.) ** 2)
+            dist /= dist[0, 0] + 1e-8
+            self._radial_weights = (1.0 - dist, dist)
+        inner, outer = self._radial_weights
+        frame = np.empty((self.H, self.W, 3), dtype=np.uint8)
+        for c in range(3):
+            # Preserve the order and float64 arithmetic before uint8 truncation.
+            frame[:rows, :cols, c] = center_bgr[c] * inner + edge_bgr[c] * outer
+        if cols < self.W:
+            cv2.flip(frame[:rows, 1:self.W - cols + 1], 1, dst=frame[:rows, cols:])
+        frame[rows:] = frame[self.H - rows:0:-1]
+        self._background_colors, self._background = colors, frame
+        return frame.copy()
 
     def _render_waveform(self, frame: np.ndarray, audio_chunk: np.ndarray,
                          hue_base: float) -> None:
