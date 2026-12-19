@@ -8,6 +8,7 @@ import numpy as np
 from tools.train_next_v2.v3_workbench.mcts import VisualState
 from tools.train_next_v2.v3_workbench.motion_renderer import FlowParticleSystem
 from tools.train_next_v2.v3_workbench.motion_schema import MODE_LABELS
+from tools.train_next_v2.v3_workbench.prediction_overlay import PredictionOverlay
 from tools.train_next_v2.v3_workbench.renderer import VideoRenderer, _hsv_to_bgr
 
 
@@ -47,6 +48,23 @@ def draw_scalar_flow(system, frame):
 
 
 class RendererEquivalenceTests(unittest.TestCase):
+    def test_trajectory_alpha_blending_matches_dense_formula(self):
+        rng = np.random.default_rng(197)
+        for density in [0, .01, .24, .25, .5, 1.]:
+            panel = rng.integers(0, 256, (121, 81, 3), dtype=np.uint8)
+            # Include a strided view and exercise 0, 255 and fractional alpha.
+            mask = rng.integers(0, 256, panel.shape[:2], dtype=np.uint8)
+            mask[rng.random(mask.shape) >= density] = 0
+            actual = panel[::2, ::2]
+            mask = mask[::2, ::2]
+            expected = panel.copy()
+            for color in [(150, 150, 150), (255, 0, 85)]:
+                alpha = mask.astype(np.uint32)[:, :, None]
+                expected[::2, ::2] = ((expected[::2, ::2] * (255 - alpha)
+                                        + np.array(color) * alpha + 127) // 255)
+                PredictionOverlay._composite_history(actual, mask, color)
+                np.testing.assert_array_equal(panel, expected)
+
     def test_background_matches_full_grid_and_returns_private_pixels(self):
         for w, h in [(2, 2), (2, 5), (5, 2), (5, 5), (8, 7), (7, 8),
                      (320, 180), (641, 359), (1280, 720), (1920, 1080)]:

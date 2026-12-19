@@ -238,6 +238,18 @@ class PredictionOverlay:
 
     @staticmethod
     def _composite_history(panel, mask, color):
+        # Most trajectory pixels have alpha zero, including the parts of the
+        # panel reserved for text. Preserve integer rounding on antialiased
+        # edges. For dense histories a full pass is cheaper than gathering.
+        count = cv2.countNonZero(mask)
+        if not count:
+            return
+        if count < mask.size // 4:
+            x, y = cv2.findNonZero(mask)[:, 0].T
+            alpha = mask[y, x].astype(np.uint16)[:, None]
+            panel[y, x] = ((panel[y, x].astype(np.uint16) * (255 - alpha)
+                            + np.asarray(color, dtype=np.uint16) * alpha + 127) // 255)
+            return
         alpha = mask.astype(np.uint16)[:, :, None]
         panel[:] = ((panel.astype(np.uint16) * (255 - alpha)
                      + np.asarray(color, dtype=np.uint16) * alpha + 127) // 255).astype(np.uint8)
