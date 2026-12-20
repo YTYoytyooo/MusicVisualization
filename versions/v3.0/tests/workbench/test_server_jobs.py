@@ -97,6 +97,70 @@ class ServerJobTests(unittest.TestCase):
         self.assertLess(len(json.dumps(short)), len(json.dumps(full)))
         self.assertEqual(self.request('/api/projects/../renders')[0], 400)
 
+    def test_file_verification_is_explicit_and_checks_both_downloads(self):
+        folder = self.project/'renders/v-check'
+        folder.mkdir(parents=True)
+        video, csv = folder/'output.mp4', folder/'frame_values.csv'
+        video.write_bytes(b'video')
+        csv.write_bytes(b'frame')
+        record = dict(id=folder.name, status='succeeded', video_file=video.name, csv_file=csv.name,
+                      video_sha256=store.digest(video), csv_sha256=store.digest(csv))
+        store.atomic_json(folder/'render.json', record)
+        path = '/api/projects/' + self.project.name
+        route = path + '/verify-output'
+        body = dict(render_id=folder.name, video_sha256=record['video_sha256'], csv_sha256=record['csv_sha256'])
+        with patch.object(server, 'digest', side_effect=AssertionError('unexpected file scan')):
+            self.assertEqual(self.request(path+'/renders')[0], 200)
+            self.assertEqual(self.request(route, body, headers={'X-Studio-Token':'bad'})[0], 403)
+            self.assertEqual(self.request(route, dict(body, render_id='../outside'))[0], 400)
+            self.assertEqual(self.request(route, dict(body, csv_sha256='0'*64))[0], 400)
+        def check(a, b):
+            code, response, _ = self.request(route, body)
+            self.assertEqual(code, 200, response)
+            self.assertEqual(response, dict(project_id=self.project.name, render_id=folder.name, video=a, csv=b))
+        check('match', 'match')
+        csv.write_bytes(b'Frame')
+        check('match', 'mismatch')
+        video.write_bytes(b'Video')
+        csv.write_bytes(b'')
+        check('mismatch', 'unavailable')
+        self.assertEqual(store.read_json(folder/'render.json'), record)
+        record.pop('csv_sha256')
+        body.pop('csv_sha256')
+        store.atomic_json(folder/'render.json', record)
+        csv.write_bytes(b'frame')
+        check('mismatch', 'unrecorded')
+        with patch.object(server, 'digest', side_effect=PermissionError):
+            check('unavailable', 'unrecorded')
+
+    def test_verification_detects_replacement_and_serializes_scans(self):
+        folder = self.project/'renders/v-replace'
+        folder.mkdir(parents=True)
+        video, csv = folder/'output.mp4', folder/'frame_values.csv'
+        video.write_bytes(b'video')
+        csv.write_bytes(b'frame')
+        record = dict(id=folder.name, status='succeeded', video_file=video.name, csv_file=csv.name,
+                      video_sha256=store.digest(video), csv_sha256=store.digest(csv))
+        store.atomic_json(folder/'render.json', record)
+        route = '/api/projects/' + self.project.name + '/verify-output'
+        body = dict(render_id=folder.name, video_sha256=record['video_sha256'], csv_sha256=record['csv_sha256'])
+        def replace_while_reading(file):
+            if file == csv:
+                self.assertEqual(self.request(route, body)[0], 409)
+                video.write_bytes(b'other video')
+            return store.digest(file)
+        with patch.object(server, 'digest', side_effect=replace_while_reading):
+            code, response, _ = self.request(route, body)
+            self.assertEqual(code, 200, response)
+            self.assertEqual(response['video'], 'changed')
+            self.assertEqual(response['csv'], 'match')
+        def replace_manifest(file):
+            store.atomic_json(folder/'render.json', dict(record, status='failed'))
+            return store.digest(file)
+        with patch.object(server, 'digest', side_effect=replace_manifest):
+            self.assertEqual(self.request(route, body)[0], 400)
+        self.assertEqual(self.request(route, body)[0], 400)
+
     def test_render_history_isolates_unreadable_records_and_absent_media(self):
         root = self.project/'renders'
         folder = root / 'v-partial'

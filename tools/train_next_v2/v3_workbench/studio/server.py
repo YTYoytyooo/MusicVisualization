@@ -4,6 +4,7 @@ import json
 import mimetypes
 from pathlib import Path
 import secrets
+from threading import Lock
 from urllib.parse import urlparse, parse_qs, unquote
 from .store import (ROOT, SAFE_ID, DEFAULT_PROJECTS, digest, list_projects, load_project, load_revision,
                     read_json, resolve_project, save_revision, project_lock, RevisionConflict)
@@ -72,6 +73,55 @@ def check_output_source(path, render_id, system):
     audio = (path / project['audio_file']).resolve()
     if not audio.is_relative_to(path.resolve()) or digest(audio) != project['audio_sha256']:
         raise ValueError('音频与生成视频时的记录不一致')
+
+
+def verify_output(project, request):
+    """Compare two published files with the manifest the editor last saw."""
+    render_id = request.get('render_id')
+    if not isinstance(render_id, str):
+        raise ValueError('请选择需要核对的视频')
+    manifest = output_path(project, render_id, 'render.json')
+    record = read_json(manifest)
+    if (not isinstance(record, dict) or record.get('id') != render_id or
+            record.get('video_file') != 'output.mp4' or
+            str(record.get('status')).lower() not in ('succeeded', 'success', 'completed', 'complete', 'done') or
+            any(record.get(k) != request.get(k) for k in ('video_sha256', 'csv_sha256'))):
+        raise ValueError('输出记录已变更或不完整，请刷新输出列表后重新核对')
+
+    def signature(path):
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    result = {'project_id': project.name, 'render_id': render_id}
+    checked = {}
+    for key, filename in (('video', 'output.mp4'), ('csv', 'frame_values.csv')):
+        expected = record.get(key + '_sha256')
+        if record.get(key + '_file') != filename:
+            result[key] = 'unrecorded'
+            continue
+        try:
+            file = output_path(project, render_id, filename)
+            before = signature(file)
+            if not file.is_file() or not before[2]:
+                result[key] = 'unavailable'
+            elif not (isinstance(expected, str) and len(expected) == 64 and
+                      all(c in '0123456789abcdefABCDEF' for c in expected)):
+                result[key] = 'unrecorded'
+            else:
+                checked[key] = file, before
+                result[key] = 'match' if digest(file) == expected.lower() else 'mismatch'
+        except (OSError, ValueError, RuntimeError):
+            result[key] = 'unavailable'
+    # A long video can be replaced while the second file is being checked.
+    for key, (file, before) in checked.items():
+        try:
+            if signature(file) != before:
+                result[key] = 'changed'
+        except OSError:
+            result[key] = 'unavailable'
+    if read_json(manifest) != record:
+        raise ValueError('核对期间输出记录发生变化，请刷新输出列表后重试')
+    return result
 
 
 def _output_record(project, project_id, render_id):
@@ -161,6 +211,7 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
     root.mkdir(parents=True, exist_ok=True)
     token = secrets.token_urlsafe(32)
     manager = JobManager(root) if start_queue else None
+    verification = Lock()
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
@@ -371,7 +422,18 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                     self.json_response(manager.submit('analyze', payload), 202)
                 elif len(parts) == 4 and parts[:2] == ['api', 'projects']:
                     path = resolve_project(root, parts[2])
-                    if parts[3] == 'revisions':
+                    if parts[3] == 'verify-output':
+                        # This is an explicit disk scan. Keep ordinary lookups and
+                        # downloads independent, even when multiple tabs are open.
+                        if not verification.acquire(blocking=False):
+                            self.json_response({'error': '另一个文件正在核对中，请稍后重试'}, 409)
+                            return
+                        try:
+                            result = verify_output(path, body)
+                        finally:
+                            verification.release()
+                        self.json_response(result)
+                    elif parts[3] == 'revisions':
                         base = load_revision(path, body['base_revision'])
                         source_system = body.get('source_system', base.get('source_system'))
                         smoothing = body.get('smoothing')

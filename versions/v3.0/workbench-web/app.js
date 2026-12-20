@@ -1489,8 +1489,50 @@
     updateVideoLabel();
     updateComparison();
   }
+  // A disk check applies only to this visit to the selected output. Switching
+  // away and back or refreshing the list invalidates any in-flight result.
+  let verificationVisit=0;
+  function resetVerification(render) {
+    verificationVisit++;
+    const button=$("verify-output"), status=$("file-integrity");
+    button.hidden=status.hidden=!render||render.video_file!=="output.mp4";
+    button.disabled=false;
+    status.className="hint";
+    status.textContent=button.hidden?"":"按需读取本机文件，与生成时记录的 SHA256 比对。大文件可能需要几秒。";
+  }
+  async function verifyFiles() {
+    const render=state.selectedRender, button=$("verify-output"), status=$("file-integrity");
+    if(!render||state.loading||button.disabled||button.hidden)return;
+    const project=projectId(),visit=verificationVisit;
+    const current=()=>visit===verificationVisit && render===state.selectedRender;
+    button.disabled=true;
+    status.className="hint";
+    status.textContent="正在核对本机文件，可继续编辑…";
+    try {
+      const result=await api("/api/projects/"+urlId(project)+"/verify-output",{
+        render_id:render.id, video_sha256:render.video_sha256, csv_sha256:render.csv_sha256
+      });
+      if(!current())return;
+      const labels={match:"一致", mismatch:"与生成时不符", unrecorded:"缺少有效记录",
+        changed:"核对期间发生变化", unavailable:"缺失、为空或无法读取"};
+      if(result.project_id!==project||result.render_id!==render.id||
+         ![result.video,result.csv].every(key=>Object.hasOwn(labels,key)))
+        throw new Error("无法确认核对结果，请刷新输出列表后重试。");
+      const matched=result.video==="match"&&result.csv==="match";
+      status.className=matched?"hint verified-output":"hint danger";
+      status.textContent="本次核对 · 视频"+labels[result.video]+"，逐帧 CSV "+labels[result.csv]+"。"+
+        (matched?"两份文件的 SHA256 均与记录相同。":"请检查输出文件和生成记录，恢复后可重新核对。");
+    } catch (error) {
+      if(!current())return;
+      status.className="hint danger";
+      status.textContent="未能完成核对。"+error.message;
+    } finally {
+      if(current())button.disabled=false;
+    }
+  }
   function renderDownloadLinks() {
     const r=state.selectedRender;
+    resetVerification(r);
     showOutputInfo();
     const links = $("download-links");
     links.replaceChildren();
@@ -2732,6 +2774,7 @@
   $("project-toggle").onclick=()=>setLibraryOpen($("project-library").hidden);
   libraryWidth.addEventListener("change",()=>setLibraryOpen(!state.data||$("project-library").contains(document.activeElement)));
   $("project-search").oninput=renderProjects;
+  $("verify-output").onclick=verifyFiles;
   $("refresh-outputs").onclick=()=>{
     if(!state.data||state.loading||state.busy)return;
     state.jobUpdates.requestOutputs(projectId());
