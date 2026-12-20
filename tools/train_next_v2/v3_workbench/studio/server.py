@@ -124,7 +124,36 @@ def verify_output(project, request):
     return result
 
 
-def _output_record(project, project_id, render_id):
+def _check_output_fields(item, duration):
+    """Reject malformed display fields before they can break the entire editor.
+
+    Legacy exports can omit the requested range, actual range and decoder log.
+    The last complete frame may legitimately extend a little beyond the audio.
+    """
+    from .timeline import integer, number
+    settings = item.get('settings', {})
+    check = item.get('media_check') or {}
+    if not isinstance(check, dict):
+        raise ValueError('无效的解码记录')
+    for fields in (item, settings, check):
+        for key in ('source_system', 'revision', 'status', 'snapshot_id', 'error', 'warning', 'created_utc'):
+            if fields.get(key) is not None and not isinstance(fields[key], str):
+                raise ValueError('无效的输出字段 ' + key)
+        for key in ('width', 'height', 'fps', 'frames', 'audio_samples'):
+            if fields.get(key) is not None:
+                integer(fields[key], key, 1)
+    fps = settings.get('fps') or item.get('fps')
+    last_frame_end = ((round(duration * 1e6) * fps + 999999) // 1000000) / fps if fps else duration
+    for fields, prefix in ((settings, ''), (item, ''), (item, 'actual_')):
+        start, end = fields.get(prefix + 'start'), fields.get(prefix + 'end')
+        if start is not None and not 0 <= number(start, 'start') < duration:
+            raise ValueError('输出起点超出歌曲范围')
+        limit = last_frame_end if prefix else duration
+        if end is not None and not (start or 0) < number(end, 'end') <= limit + 1e-6:
+            raise ValueError('无效的输出终点')
+
+
+def _output_record(project, project_id, render_id, duration):
     item = read_json(output_path(project, render_id, 'render.json'))
     if (not isinstance(item, dict) or item.get('id') != render_id or
             not isinstance(item.get('settings', {}), dict) or
@@ -132,6 +161,7 @@ def _output_record(project, project_id, render_id):
         raise ValueError('输出记录标识或格式错误')
     # One non-finite value or invalid Unicode would break the full project response.
     json.dumps(item, ensure_ascii=False, allow_nan=False).encode('utf-8')
+    _check_output_fields(item, duration)
     item = {k: v for k, v in item.items() if not k.endswith('_url')}
     prefix = f"/media/{project_id}/renders/{render_id}/"
     missing = []
@@ -163,6 +193,10 @@ def _output_record(project, project_id, render_id):
     if item.get('csv_file') and 'csv_url' not in item:
         missing.append('逐帧数值')
     if item.get('status') == 'succeeded':
+        if item.get('plan_key'):
+            for key, label in (('effective_csv_url', '生效情绪'), ('visual_csv_url', '视觉计划')):
+                if key not in item:
+                    missing.append(label)
         for filename, label in (('predictions_baseline.csv', '制作平滑基线'),
                                 ('motion_plan.csv', '运动计划 CSV'), ('motion_plan.json', '运动计划 JSON')):
             if filename in files and files[filename] not in item:
@@ -174,15 +208,17 @@ def _output_record(project, project_id, render_id):
     return item
 
 
-def render_history(path, project_id):
+def render_history(path, project_id, duration=None):
     """Report archive availability separately from live task state."""
+    if duration is None:
+        duration = load_project(path)['duration']
     renders = []
     for folder in sorted((path / 'renders').glob('v-*'), reverse=True):
         if not folder.is_dir():
             continue
         try:
-            item = _output_record(path, project_id, folder.name)
-        except (OSError, ValueError, TypeError, RuntimeError):
+            item = _output_record(path, project_id, folder.name, duration)
+        except (OSError, ValueError, TypeError, RuntimeError, OverflowError):
             item = {'id':folder.name, 'status':'unavailable',
                     'error':'无法读取这份输出记录。请检查所在目录的 render.json，恢复后刷新输出列表。'}
         renders.append(item)
@@ -197,7 +233,7 @@ def project_payload(path, revision_id=None, source_system=None):
     p = load_project(path, system=driver)
     from .store import systems_metadata
     revisions = [load_revision(path, f.parent.name) for f in sorted((path / 'revisions').glob('r[0-9]*/revision.json'))]
-    renders = render_history(path, p['id'])
+    renders = render_history(path, p['id'], p['duration'])
     systems = systems_metadata(path)
     for item in systems:
         item['raw_csv_url'] = f"/api/projects/{p['id']}/raw?source_system={item['id']}"
@@ -302,8 +338,9 @@ def make_server(projects=DEFAULT_PROJECTS, port=8768, start_queue=True):
                     self.json_response(project_payload(project, revision, query.get('source_system', [None])[0]))
                 elif len(parts) == 4 and parts[:2] == ['api', 'projects'] and parts[3] == 'renders':
                     project = resolve_project(root, parts[2])
-                    project_id = load_project(project)['id']
-                    self.json_response({'project_id': project_id, 'renders': render_history(project, project_id)})
+                    info = load_project(project)
+                    self.json_response({'project_id': info['id'],
+                                        'renders': render_history(project, info['id'], info['duration'])})
                 elif len(parts) == 4 and parts[:2] == ['api', 'projects'] and parts[3] == 'raw':
                     import csv
                     import io

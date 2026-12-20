@@ -202,6 +202,44 @@ class ServerJobTests(unittest.TestCase):
             self.assertEqual(self.request(fresh[key])[0],200)
         self.assertEqual(store.read_json(folder/'render.json'), record)
 
+    def test_archive_field_errors_do_not_hide_other_outputs(self):
+        root = self.project/'renders'
+        invalid = [
+            {'settings':{'width':{'toString':'bad'}}}, {'status':{'toString':123}},
+            {'actual_start':-1}, {'actual_start':1.0}, {'actual_start':.5, 'actual_end':.4},
+            {'settings':{'start':.8, 'end':.6}}, {'actual_end':1.01, 'settings':{'fps':30}},
+            {'settings':{'fps':True}}, {'media_check':{'audio_samples':[1]}},
+            {'source_system':[]}, {'created_utc':{}}, {'actual_start':10**500},
+        ]
+        for i, fields in enumerate(invalid):
+            rid = 'v-invalid-' + str(i)
+            store.atomic_json(root/rid/'render.json', dict(fields, id=rid))
+        store.atomic_json(root/'v-old/render.json', {'id':'v-old', 'status':'done'})
+        current = root/'v-current'
+        store.atomic_json(current/'render.json', {'id':current.name, 'status':'succeeded',
+            'video_file':'output.mp4', 'plan_key':'saved', 'actual_start':.8, 'actual_end':1.,
+            'settings':{'fps':30}})
+        (current/'output.mp4').write_bytes(b'video')
+        route = '/api/projects/' + self.project.name
+        code, full, _ = self.request(route)
+        self.assertEqual(code, 200)
+        self.assertEqual(full['renders'], self.request(route+'/renders')[1]['renders'])
+        rows = {row['id']:row for row in full['renders']}
+        self.assertEqual(rows.pop('v-old')['status'], 'done')
+        row = rows.pop('v-current')
+        self.assertIn('生效情绪',row['warning'])
+        self.assertIn('视觉计划',row['warning'])
+        self.assertEqual(self.request(row['video_url'])[0],200)
+        self.assertEqual(len(rows),len(invalid))
+        self.assertTrue(all(r['status']=='unavailable' for r in rows.values()))
+        # A recording ending between frame edges can include its last frame.
+        for name in ('predictions_effective.csv','visual_plan.csv'):
+            (current/name).write_bytes(b'values')
+        fixed = server.render_history(self.project,self.project.name,duration=.99)
+        row = next(item for item in fixed if item['id']==current.name)
+        self.assertNotIn('warning',row)
+        self.assertEqual(row['status'],'succeeded')
+
     def test_render_downloads_only_use_expected_names(self):
         folder = self.project / 'renders' / 'v-archive'
         store.atomic_json(folder/'render.json', {'id':folder.name,'status':'succeeded',
