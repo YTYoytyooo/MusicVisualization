@@ -8,6 +8,9 @@
 })(typeof globalThis === 'object' ? globalThis : this, function () {
   'use strict';
   const EMOTIONS = ['valence', 'arousal'];
+  // Keep native sampling inputs out of serialized drawing data. A replaced
+  // preview and its precomputed smoothing pass can be collected together.
+  const nativePreviews = new WeakMap();
   const BOUNDS = {hue_base: [0, 360], hue_range: [20, 120], saturation: [.3, 1],
     brightness: [.1, .9], particle_count: [50, 500], particle_speed: [.5, 8],
     field_turbulence: [0, 1], trail_length: [5, 60]};
@@ -15,7 +18,10 @@
   const INTEGERS = new Set(['particle_count', 'trail_length']);
   const CURVES = ['linear', 'smoothstep', 'smootherstep'];
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
-  const mod = (x, divisor) => ((x % divisor) + divisor) % divisor;
+  const mod = (x, divisor) => {
+    const r = x % divisor;
+    return r < 0 ? r + divisor : r === 0 ? 0 : r;
+  };
   function number(value, name) {
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${name} 必须是有限数值`);
     return value;
@@ -178,7 +184,8 @@
   function timedAt(values, targets, times, linear, nominal=null,holdLastToEnd=false) {
     // Native clocks and preview targets are ordered. Walk the source once;
     // retain binary lookup for any backwards query without changing its value.
-    let index=-1, previous=-Infinity;
+    // Locate the first query directly, including a single seek near the end.
+    let index=-1, previous=Infinity;
     return targets.map(t => {
       if(t<previous)index=upperBound(times,t)-1;
       else while(index+1<times.length && times[index+1]<=t)index++;
@@ -249,7 +256,10 @@
     if(enabled)times.forEach((t,i)=>{
       const left=clamp(Math.floor(t/step),0,source.length-1),right=Math.min(source.length-1,left+1);
       const alpha=clamp((t-left*step)/step,0,1);
-      for(const c of [0,1])result[i][c]=source[left][c]*(1-alpha)+source[right][c]*alpha;
+      for(const c of [0,1]) {
+        const a=source[left][c], b=source[right][c];
+        result[i][c]=a===null || b===null ? a : a*(1-alpha)+b*alpha;
+      }
     });
     return result;
   }
@@ -293,9 +303,45 @@
     const timesUs = sourcePoints(raw.length, stepUs, durationUs, edits, true,nominalStepUs);
     const baseline = rawAt(raw, timesUs, stepUs,nominalStepUs,holdLastToEnd);
     const processed = smoothAt(raw,source,timesUs,stepUs,config.enabled,nominalStepUs,holdLastToEnd);
-    return {times: timesUs.map(t => t / 1e6), times_us: timesUs, raw: baseline,
+    const preview = {times: timesUs.map(t => t / 1e6), times_us: timesUs, raw: baseline,
       baseline:processed, smoothing:config,
       effective: applyEdits(processed, timesUs, edits, 'emotion', EMOTIONS), fields: EMOTIONS.slice()};
+    nativePreviews.set(preview, {
+      raw:config.enabled ? raw.map(row => row.slice()) : source, source,
+      step:Array.isArray(stepUs) ? clock.slice() : stepUs, durationUs, nominalStepUs, holdLastToEnd,
+      enabled:config.enabled, edits:edits.filter(e => e.enabled && e.layer === 'emotion')
+    });
+    return preview;
+  }
+  // Navigate the immutable model clock. Plot rows also contain smoothing,
+  // edit and display points, so they cannot be used as sample indices.
+  function nativePosition(preview,timeUs){
+    const input=nativePreviews.get(preview);
+    if(!input)return null;
+    integer(timeUs,'time_us');
+    const {step,raw,durationUs,nominalStepUs,holdLastToEnd}=input;
+    if(timeUs>durationUs)throw new Error('播放时间超出歌曲范围');
+    const explicit=Array.isArray(step);
+    const count=explicit?step.length:Math.min(raw.length,Math.floor(durationUs/step)+1);
+    const next=explicit?upperBound(step,timeUs):Math.min(count,Math.floor(timeUs/step)+1);
+    const at=i=>i<0||i>=count?null:explicit?step[i]:i*step;
+    const index=next-1, time=at(index), exact=time===timeUs;
+    const gap=time===null||Boolean(explicit&&nominalStepUs&&timeUs-time>nominalStepUs&&
+      !(holdLastToEnd&&next===count));
+    return {index,count,time,exact,gap,previous:at(exact?index-1:index),next:at(next)};
+  }
+  function emotionAt(preview, timeUs) {
+    const input=nativePreviews.get(preview);
+    if(!input)return null; // A read-only server plot has no native evaluator.
+    integer(timeUs, 'time_us');
+    if(timeUs>input.durationUs)throw new Error('播放时间超出歌曲范围');
+    const {raw, source, step, nominalStepUs, holdLastToEnd, enabled, edits}=input;
+    const times=[timeUs], original=rawAt(raw,times,step,nominalStepUs,holdLastToEnd);
+    const baseline=enabled
+      ? smoothAt(raw,source,times,step,true,nominalStepUs,holdLastToEnd)
+      : [original[0].slice()];
+    return {raw:original[0], baseline:baseline[0],
+      effective:applyEdits(baseline,times,edits,'emotion',EMOTIONS)[0]};
   }
   function sourcePreview(source, durationUs, edits = [], smoothing) {
     if(!source || typeof source!=='object')throw new Error('所选模型的原始对照数据不可用，请重新加载作品。');
@@ -324,12 +370,17 @@
     });
   }
   function visualAt(plan, times) {
+    // The renderer locates keyframes on the native clock, then interpolates
+    // in seconds. Doing the subtraction before conversion can flip rounding
+    // of a half-integer particle count or trail length by one.
+    const seconds = plan.times_us.map(t => t / 1e6);
     return times.map(t => {
       if (plan.states.length === 1) return FIELDS.map(k => plan.states[0][k]);
       let low = 0, high = plan.times_us.length;
       while (low < high) { const middle = (low + high) >> 1; if (plan.times_us[middle] <= t) low = middle + 1; else high = middle; }
       const i = clamp(low - 1, 0, plan.states.length - 2), a = plan.states[i], b = plan.states[i + 1];
-      const alpha = clamp((t - plan.times_us[i]) / (plan.times_us[i + 1] - plan.times_us[i]), 0, 1);
+      const span = seconds[i + 1] - seconds[i];
+      const alpha = span > 0 ? clamp((t / 1e6 - seconds[i]) / span, 0, 1) : 0;
       return FIELDS.map(field => {
         if (field === 'hue_base') return mod(a[field] + alpha * (mod(b[field] - a[field] + 180, 360) - 180), 360);
         const value = a[field] + alpha * (b[field] - a[field]);
@@ -348,7 +399,7 @@
     }
     return [];
   }
-  function visualCheckTimes(plan, edits, durationUs) {
+  function visualCheckTimes(plan, edits, durationUs, integerRanges = null) {
     const points = new Set([0, durationUs]);
     const near = value => {
       for (const t of [Math.floor(value) - 1, Math.floor(value), Math.ceil(value), Math.ceil(value) + 1])
@@ -358,9 +409,12 @@
     for (let i = 0; i + 1 < plan.states.length; ++i) {
       const a = plan.states[i], b = plan.states[i + 1], left = plan.times_us[i], right = plan.times_us[i + 1];
       // Python rounds these two baseline fields BEFORE applying an edit.
-      for (const field of INTEGERS) if (a[field] !== b[field])
+      for (const field of INTEGERS) {
+        if (a[field] === b[field]) continue;
+        if (integerRanges && !integerRanges.get(field)?.some(([lo,hi]) => lo <= right && hi >= left)) continue;
         for (let value = Math.min(a[field], b[field]) + .5; value < Math.max(a[field], b[field]); value += 1)
           near(left + (value - a[field]) / (b[field] - a[field]) * (right - left));
+      }
       for (const e of edits) {
         if (!e.enabled || e.layer !== 'visual' || e.operation !== 'interval_offset' || !e.value ||
             e.field === 'hue_base' || INTEGERS.has(e.field)) continue;
@@ -381,8 +435,20 @@
   function visualPreview(plan, durationUs, originalEdits) {
     integer(durationUs, 'duration_us', 1); validatePlan(plan, durationUs);
     const edits = validateEdits(originalEdits, durationUs);
-    const checks = visualCheckTimes(plan, edits, durationUs);
-    applyEdits(visualAt(plan, checks), checks, edits, 'visual', FIELDS);
+    // A validated target blends between two bounded values. Only an offset
+    // can leave those bounds. Probe every affected rounding discontinuity
+    // and interior extremum, independently of the plot's sample density.
+    const offsets = edits.filter(e => e.enabled && e.layer === 'visual' &&
+      e.operation === 'interval_offset' && e.value !== 0 && e.field !== 'hue_base');
+    if (offsets.length) {
+      const ranges = new Map();
+      for (const e of offsets) if (INTEGERS.has(e.field)) {
+        if (!ranges.has(e.field)) ranges.set(e.field, []);
+        ranges.get(e.field).push(support(e));
+      }
+      const checks = visualCheckTimes(plan, offsets, durationUs, ranges);
+      applyEdits(visualAt(plan, checks), checks, offsets, 'visual', FIELDS);
+    }
     const points = new Set(sourcePoints(0, 1, durationUs, edits, true));
     for (const t of plan.times_us) { points.add(t); points.add(Math.max(0, t - 1)); }
     const timesUs = [...points].sort((a, b) => a - b), baseline = visualAt(plan, timesUs);
@@ -471,7 +537,53 @@
       return channels.get(channel);
     };
   }
-  return {validateEdits, emotionPreview, sourcePreview, visualPreview, ease, weightAt, applyEdits, visualAt, roundEven, plotIndices,validateSmoothing,smoothSource,sourceClock,createExtentCache,
+  // store.create_project saves the start and absolute peak of each PCM
+  // block, not instantaneous samples. Each pixel covers a half-open interval.
+  function waveformPeaks(times, peaks, start, end, width, duration) {
+    const result = new Float64Array(width).fill(-1);
+    if (!(end > start) || !width) return result;
+    const scale = width / (end - start);
+    const limit = Math.min(end, duration);
+    for (let i = Math.max(0, upperBound(times, start) - 1); i < times.length && times[i] < limit; i++) {
+      if (!Number.isFinite(peaks[i]) || peaks[i] < 0) continue;
+      const a = Math.max(start, times[i]);
+      // PCM blocks cover at most 50 ms. Do not extend across absent blocks.
+      const b = Math.min(limit, times[i + 1] ?? limit, times[i] + .05);
+      if (!(b > a)) continue;
+      // Ignore floating-point noise at exact pixel boundaries.
+      const first = Math.floor((a - start) * scale + 1e-7);
+      const stop = Math.min(width, Math.ceil((b - start) * scale - 1e-7));
+      const peak = Math.min(1, peaks[i]);
+      for (let x = first; x < stop; x++) result[x] = Math.max(result[x], peak);
+    }
+    return result;
+  }
+
+  // Keep both endpoints, reducing label count before sacrificing precision.
+  // Axis marks always stay on the true clock, even where their text is inset.
+  function timeTicks(start, end, left, right, clock, measure) {
+    for (let divisions = 4; divisions >= 1; divisions--) {
+      const ticks = Array.from({length: divisions + 1}, (_, i) => ({
+        x: left + (right - left) * i / divisions,
+        text: clock(start + (end - start) * i / divisions)
+      }));
+      if (new Set(ticks.map(t => t.text)).size < ticks.length) continue;
+      // Remove only a common zero suffix. Never cut off seconds or a nonzero digit.
+      const trim = ['.000', '00', '0'].find(tail => ticks.every(t => t.text.endsWith(tail)));
+      let previous = -Infinity;
+      const fits = ticks.every(t => {
+        if (trim) t.text = t.text.slice(0, -trim.length);
+        const width = measure(t.text);
+        t.labelX = Math.max(left - 8, Math.min(t.x - width / 2, right + 8 - width));
+        if (t.labelX - previous < 10 || t.labelX + width > right + 8) return false;
+        previous = t.labelX + width;
+        return true;
+      });
+      if (fits) return ticks;
+    }
+    return [];
+  }
+  return {validateEdits, emotionPreview, emotionAt, nativePosition, sourcePreview, visualPreview, ease, weightAt, applyEdits, visualAt, roundEven, plotIndices,validateSmoothing,smoothSource,sourceClock,createExtentCache,timeTicks,waveformPeaks,
     visualValidationTimes: (plan, durationUs, edits) => {
       integer(durationUs, 'duration_us', 1);
       validatePlan(plan, durationUs);

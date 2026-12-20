@@ -35,7 +35,7 @@ def engine_hash():
     files = ['feature_extraction.py', 'mcts.py', 'renderer.py', 'motion_renderer.py',
              'motion_schema.py', 'prediction_overlay.py', 'studio/timeline.py',
              'studio/smoothing.py', 'studio/motion.py', 'studio/motion_features.py',
-             'studio/checkpoints.py', 'studio/pipeline.py']
+             'studio/checkpoints.py', 'studio/media_check.py', 'studio/pipeline.py']
     return object_digest({f: digest(ROOT / f) for f in files})
 
 
@@ -273,8 +273,10 @@ def prepare_visual_plan(path, base_revision, edits, progress=None, cancel=None, 
     return {'project_id': Path(path).name, 'emotion_key': key, 'plan_key': key}
 
 
-def validate_preview(path, edits, smoothing=None, motion=None, source_system=None):
-    """Authoritative draft validation; never synthesize a fake visual baseline."""
+def validate_preview(path, edits, smoothing=None, motion=None, source_system=None, *, view='full'):
+    """Validate the same source, draft and visual probes for every response view."""
+    if view not in ('full', 'validate', 'motion'):
+        raise ValueError('未知的草稿预览响应类型')
     p = load_project(path, system=source_system)
     edits = validate_edits(edits, p['duration_us'])
     payload = timeline_payload(path, edits=edits, smoothing=smoothing, motion=motion, source_system=source_system)
@@ -289,7 +291,17 @@ def validate_preview(path, edits, smoothing=None, motion=None, source_system=Non
                     | set(frame_times(p['duration_us'], 60).tolist()) | set(cached['times_us'])
                     | set(visual_validation_times(cached, p['duration_us'], edits).tolist()))
         visual_at(states, np.array(cached['times_us']), ts, edits)
-    return payload
+    if view == 'full':
+        return payload
+    # These file-backed display records pass through unchanged in the full
+    # response. Reject non-finite JSON there even when the client has a copy.
+    json.dumps([payload[k] for k in ('waveform', 'acoustic', 'comparison_systems', 'legacy_reference')],
+               allow_nan=False, ensure_ascii=False)
+    result = {'source_system': payload['source_system'], 'raw_sha256': payload['raw_sha256'],
+              'source_count': len(payload['source_raw'])}
+    if view == 'motion':
+        result['motion'] = payload['motion']
+    return result
 
 
 def plan(path, revision, iterations=200, progress=None, cancel=None):
@@ -346,16 +358,65 @@ def plan(path, revision, iterations=200, progress=None, cancel=None):
 
 
 def visual_at(states, state_times, times_us, edits):
-    from tools.train_next_v2.v3_workbench.legacy_pipeline import _interpolate_visual_state
-    base = np.array([[getattr(s, k) for k in VISUAL_FIELDS] for s in
-                     (_interpolate_visual_state(states, state_times / 1e6, t / 1e6) for t in times_us)])
+    """Batch the legacy keyframe interpolation without dropping validation probes."""
+    if not len(states) or len(states) != len(state_times):
+        raise ValueError('视觉规划时间与状态数量不匹配')
+    keys = np.array([[getattr(s, k) for k in VISUAL_FIELDS] for s in states], dtype=np.float64)
+    if len(states) == 1:
+        base = np.broadcast_to(keys[0], (len(times_us), len(VISUAL_FIELDS)))
+    else:
+        # Keep the original seconds arithmetic, including its order of
+        # operations at half-integer particle counts and trail lengths.
+        knots = np.asarray(state_times, dtype=np.float64) / 1e6
+        spans = np.diff(knots)
+        delta = np.diff(keys, axis=0)
+        hue = VISUAL_FIELDS.index('hue_base')
+        delta[:, hue] = (delta[:, hue] + 180.) % 360. - 180.
+        base = np.empty((len(times_us), len(VISUAL_FIELDS)), dtype=np.float64)
+        # Integer rounding boundaries can add many more probes than frames.
+        # Bound the size of temporary gathers even on a long recording.
+        for start in range(0, len(times_us), 16384):
+            block = slice(start, start + 16384)
+            t = np.asarray(times_us[block], dtype=np.float64) / 1e6
+            i = (np.searchsorted(knots, t, side='right') - 1).clip(0, len(keys) - 2)
+            dt = spans[i]
+            a = np.divide(t - knots[i], dt, out=np.zeros_like(t), where=dt > 0)
+            base[block] = keys[i] + a.clip(0., 1.)[:, None] * delta[i]
+        base[:, hue] %= 360.
+        for k in INTEGER_FIELDS:
+            base[:, VISUAL_FIELDS.index(k)] = np.rint(base[:, VISUAL_FIELDS.index(k)])
     values = apply_edits(base, times_us, edits, 'visual', VISUAL_FIELDS)
     for k in INTEGER_FIELDS:
         values[:, VISUAL_FIELDS.index(k)] = np.rint(values[:, VISUAL_FIELDS.index(k)])
     return values
 
 
+def frame_span(settings, duration_us):
+    """Half-open frame interval covering the requested [start, end) seconds.
+
+    Compare in seconds on the same clock that we expose as actual_start/end.
+    Direct floor/ceil of seconds * fps can include two extra frames, e.g.
+    8.2 * 30 < 246 and 8.3 * 30 > 249. No tolerance erases sub-frame edits.
+    """
+    fps = settings['fps']
+    start, end = settings['start'], settings['end']
+    first, stop = round(start * fps), round(end * fps)
+    if first / fps > start:
+        first -= 1
+    if stop / fps < end:
+        stop += 1
+    stop = min(stop, (duration_us * fps + 999999) // 1000000)
+    if first >= stop:
+        raise ValueError('选定区间没有可导出的画面，请把起点移到歌曲结束前')
+    return first, stop
+
+
+RENDER_FIELDS = frozenset({'mode', 'fps', 'width', 'height', 'start', 'end'})
+
+
 def validate_render_options(p, options):
+    if not isinstance(options, dict) or set(options) - RENDER_FIELDS:
+        raise ValueError('导出参数无效。请直接填写 mode、fps、width、height、start、end，不要嵌套 options。')
     result = {'mode': options.get('mode', 'analysis'), 'fps': options.get('fps', 30),
               'width': options.get('width', 1280), 'height': options.get('height', 720),
               'start': options.get('start', 0), 'end': options.get('end')}
@@ -369,13 +430,14 @@ def validate_render_options(p, options):
         raise ValueError('视频宽高必须为偶数')
     result['start'] = number(result['start'], 'start')
     result['end'] = p['duration'] if result['end'] is None else number(result['end'], 'end')
-    if not 0 <= result['start'] < result['end'] <= p['duration'] + 1e-6:
+    if not 0 <= result['start'] < result['end'] <= p['duration'] + 1e-6 or result['start'] >= p['duration']:
         raise ValueError('预览范围必须位于歌曲内且结束晚于开始')
+    frame_span(result, p.get('duration_us', round(p['duration'] * 1e6)))
     return result
 
 
 def create_preview_snapshot(path, base_revision, edits, smoothing=None, edit_id=None,
-                            motion=None, motion_edit_id=None, source_system=None):
+                            motion=None, motion_edit_id=None, source_system=None, options=None):
     """Freeze a validated draft independently of the formal revision pointer."""
     path = Path(path)
     previous = load_revision(path, base_revision)
@@ -387,28 +449,40 @@ def create_preview_snapshot(path, base_revision, edits, smoothing=None, edit_id=
     edits = validate_edits(edits, p['duration_us'])
     if any(e['layer'] == 'visual' and e['enabled'] for e in edits) and cached_visual_plan(path,edits,smoothing=smoothing,source_system=source_system) is None:
         raise ValueError('请先等待当前修改的真实规划校验完成，再创建预览')
-    validate_preview(path, edits, smoothing, motion, source_system)
+    if edit_id is not None and motion_edit_id is not None:
+        raise ValueError('预览只能选择一个修改或运动覆盖')
     selected = next((e for e in edits if e['id'] == edit_id), None)
-    if edit_id and selected is None:
+    if edit_id is not None and selected is None:
         raise ValueError('预览选择的修改不存在')
     selected_motion = next((e for e in motion['overrides'] if e['id']==motion_edit_id), None)
-    if motion_edit_id and selected_motion is None:
+    if motion_edit_id is not None and selected_motion is None:
         raise ValueError('预览选择的运动覆盖不存在')
     if selected_motion:
         left = selected_motion['start_us']-selected_motion['transition_in_us']
         right = selected_motion['end_us']+selected_motion['transition_out_us']
-        start, end = max(0.,left/1e6-2), min(p['duration'],right/1e6+2)
     elif selected:
         from .timeline import support
         left, right = support(selected)
-        start, end = max(0., left/1e6-2), min(p['duration'],right/1e6+2)
+    if selected_motion or selected:
+        # Add context on the edit's integer clock before converting to seconds.
+        start = max(0, left - 2000000) / 1e6
+        end = min(p['duration'], (right + 2000000) / 1e6)
     else:
         start, end = 0., min(p['duration'],10.)
+    requested = {'start':start, 'end':end, 'width':640, 'height':360, 'fps':30, 'mode':'analysis'}
+    if options is not None:
+        requested.update(options)
+    settings = validate_render_options(p, requested)
+    validate_preview(path, edits, smoothing, motion, source_system)
     data = {'id':'s-' + uuid.uuid4().hex[:12], 'base_revision':base_revision,
              'analysis_sha256':p['raw_sha256'], 'created_at':now(), 'edits':edits,'smoothing':smoothing,
              'motion':motion, 'source_system':p.get('source_system'),
              'audio_sha256':p['audio_sha256'], 'model_sha256':p.get('model_sha256'),
-            'options':{'start':start,'end':end,'width':640,'height':360,'fps':30,'mode':'analysis'}}
+            'options':settings}
+    if options is not None:
+        # HTTP jobs supply even an empty set of overrides, so defaults are
+        # frozen too. Older snapshots may have separate queue overrides.
+        data['options_locked'] = True
     data['sha256'] = object_digest(data)
     atomic_json(path / 'previews' / data['id'] / 'snapshot.json', data)
     return data
@@ -429,13 +503,17 @@ def render_preview(path, snapshot_id, options=None, progress=None, cancel=None):
         raise ValueError('预览快照与原始音频不匹配')
     if saved.get('model_sha256') != pinned.get('model_sha256'):
         raise ValueError('预览快照与驱动模型身份不匹配')
+    settings = validate_render_options(pinned, {**saved['options'], **(options or {})})
+    if saved.get('options_locked') and settings != saved['options']:
+        raise ValueError('预览任务参数与冻结快照不一致，请重新创建预览')
     revision = {**saved, 'id':snapshot_id,'snapshot_id':snapshot_id}
-    return render(path, options={**saved['options'],**(options or {})},progress=progress,cancel=cancel,_snapshot=revision)
+    return render(path, options=settings,progress=progress,cancel=cancel,_snapshot=revision)
 
 
 def render(path, revision_id=None, options=None, progress=None, cancel=None,
            allow_silent=False, iterations=200, _snapshot=None):
     from .fingerprints import stage_fingerprint
+    from .media_check import verify_mp4, wait_for_media
     path = Path(path)
     revision = load_revision(path, revision_id) if _snapshot is None else _snapshot
     source_system = revision.get('source_system')
@@ -550,9 +628,10 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
         from tools.train_next_v2.v3_workbench.renderer import VideoRenderer
         from tools.train_next_v2.v3_workbench.prediction_overlay import PredictionOverlay
         y, sr = load_audio(str(audio))
+        # One native-clock lookup for both CSV and HUD, keeping the V/A masks.
+        baseline = raw_at(raw, ts, p['step_us'])
         hud = None
         if settings['mode'] == 'analysis':
-            baseline = raw_at(raw, ts, p['step_us'])
             effective_states = [dict(zip(EMOTIONS, row)) for row in effective]
             original_states = [dict(zip(EMOTIONS, row)) for row in baseline]
             label = ('MANUAL REVISION' if any(e['enabled'] for e in revision['edits']) else 'MODEL PREDICTION')
@@ -568,8 +647,7 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
                                     frame_duration=1 / settings['fps'], times=np.arange(len(ts)) / settings['fps'],
                                     raw_emotion_states=original_states,
                                     source_label=f"{label} / {revision['id']}"[:90])
-        start_frame = int(math.floor(settings['start'] * settings['fps']))
-        end_frame = min(len(ts), int(math.ceil(settings['end'] * settings['fps'])))
+        start_frame, end_frame = frame_span(settings, p['duration_us'])
         metadata.update({'actual_start': start_frame / settings['fps'], 'actual_end': end_frame / settings['fps'],
                          'plan_key': plan_key, 'status': 'rendering'})
         atomic_json(folder / 'render.json', metadata)
@@ -599,6 +677,8 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
                    *[k + '_raw_valid' for k in EMOTIONS],
                    *[k + '_effective' for k in EMOTIONS], *['visual_' + k for k in VISUAL_FIELDS], 'revision']
         if motion_enabled:columns += motion_fields
+        period = 60 / max(1., p['tempo'])
+        length = max(1, round(sr / settings['fps']))
         with open(folder / 'frame_values.csv', 'w', encoding='utf-8-sig', newline='') as f:
             csv_writer = csv.writer(f)
             csv_writer.writerow(columns)
@@ -608,23 +688,24 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
                 t = i / settings['fps']
                 vs = VisualState(**{k: int(v) if k in INTEGER_FIELDS else float(v)
                                     for k, v in zip(VISUAL_FIELDS, visual[i])})
-                offset, length = round(t * sr), max(1, round(sr / settings['fps']))
-                chunk = y[offset:offset + length]
-                if len(chunk) < length:
-                    chunk = np.pad(chunk, (0, length - len(chunk)))
                 beat = float(any(abs(t - b) < 1 / settings['fps'] for b in p['beat_times']))
-                period = 60 / max(1., p['tempo'])
                 motion_frame = sample_frame(motion_plan,int(ts[i])) if motion_enabled else None
                 if motion_enabled:
                     beat=max(beat,float(audio_controls['pulse_strength'][i]))
-                    frame = writer.render_frame(vs,chunk,beat,t*.05,(t%period)/period,motion=motion_frame)
+                if i < start_frame:
+                    writer.advance_frame(vs, beat, t * .05, (t % period) / period, motion=motion_frame)
                 else:
-                    frame = writer.render_frame(vs, chunk, beat, t * .05, (t % period) / period)
+                    offset = round(t * sr)
+                    chunk = y[offset:offset + length]
+                    if len(chunk) < length:
+                        chunk = np.pad(chunk, (0, length - len(chunk)))
+                    frame = writer.render_frame(vs, chunk, beat, t * .05, (t % period) / period,
+                                                motion=motion_frame)
                 if (i + 1) % (settings['fps'] * 10) == 0:
                     save_checkpoint(checkpoint_dir, checkpoint_key, writer)
                 if i >= start_frame:
                     writer.write_frame(frame)
-                    observed = raw_at(raw, [ts[i]], p['step_us'])[0]
+                    observed = baseline[i]
                     row=[i, ts[i], *[float(v) if np.isfinite(v) else '' for v in observed],
                          *np.isfinite(observed).tolist(),
                          *effective[i], *[getattr(vs, k) for k in VISUAL_FIELDS], revision['id']]
@@ -643,7 +724,11 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
                     (folder / 'preview.png').write_bytes(png.tobytes())
         writer.release()
         writer = None
+        frames = end_frame - start_frame
+        metadata.update(frames=frames, csv_file='frame_values.csv',
+                        csv_sha256=digest(folder / 'frame_values.csv'))
         if allow_silent:
+            report('diagnostic_only', 1.)
             metadata.update(status='diagnostic_only', video_file='video_silent.avi',
                             note='无音轨测试文件，不是最终 MP4')
         else:
@@ -656,40 +741,30 @@ def render(path, revision_id=None, options=None, progress=None, cancel=None,
                     '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libx264', '-preset', 'fast',
                     '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-af', 'apad',
                     '-movflags', '+faststart', str(output)]
-            with open(folder / 'encoder.log', 'w', encoding='utf-8') as log:
-                proc = subprocess.Popen(argv, stdout=log, stderr=log,
-                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            def encoding_tick():
+                ratio = 0.
                 try:
-                    while True:
-                        try:
-                            code = proc.wait(timeout=.5)
+                    for line in reversed(encoding_progress.read_text().splitlines()):
+                        if line.startswith('out_time_us='):
+                            ratio = float(line.split('=', 1)[1]) * settings['fps'] / (1e6 * frames)
                             break
-                        except subprocess.TimeoutExpired:
-                            ratio = 0.
-                            try:
-                                for line in encoding_progress.read_text().splitlines():
-                                    if line.startswith('out_time_us='):
-                                        ratio = float(line.split('=',1)[1]) / 1e6 / ((end_frame-start_frame)/settings['fps'])
-                            except (OSError, ValueError):
-                                pass
-                            report('encoding', max(0., min(1.,ratio)))
-                except BaseException:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
-                    raise
+                except (OSError, ValueError):
+                    pass
+                report('encoding', max(0., min(1., ratio)))
+
+            with open(folder / 'encoder.log', 'w', encoding='utf-8') as log:
+                code = wait_for_media(argv, log, log, encoding_tick)
             if code != 0 or not output.is_file() or output.stat().st_size == 0:
                 raise RuntimeError(f'视频合并失败，请查看 {folder / "encoder.log"}')
+            metadata['media_check'] = verify_mp4(ff, output, settings, frames, report)
+            video_sha256 = digest(output)
+            # Last cancellation point. After atomic publication the render
+            # stays complete, even if a late cancel reaches the worker.
+            report('verifying', 1.)
             output.rename(folder / 'output.mp4')
-            metadata.update(status='succeeded', video_file='output.mp4',
-                            video_sha256=digest(folder / 'output.mp4'))
-        metadata.update(completed_at=now(), frames=end_frame - start_frame,
-                        csv_file='frame_values.csv', csv_sha256=digest(folder / 'frame_values.csv'))
+            metadata.update(status='succeeded', video_file='output.mp4', video_sha256=video_sha256)
+        metadata['completed_at'] = now()
         atomic_json(folder / 'render.json', metadata)
-        report(metadata['status'], 1.)
         return metadata
     except BaseException as exc:
         metadata.update(status='cancelled' if isinstance(exc, Cancelled) else 'failed',

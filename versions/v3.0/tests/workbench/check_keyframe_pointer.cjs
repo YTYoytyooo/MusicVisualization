@@ -15,7 +15,8 @@ function harness(channel=0){
     handles:[{editId:"point",x:317,y:34,channel}],plotGeometry:[plain(oldGeometry),plain(oldGeometry)],
     tx:null,txCounter:0,drag:null,confirmQueue:[],finalizing:null,localFrame:null,requestSeq:0,loadSerial:1,
     smoothing:{enabled:false},motion:{},confirmedPreview:"confirmed",preview:"confirmed",motionTx:null};
-  const canvas={addEventListener:(event,cb)=>handlers[event]=cb,getBoundingClientRect:()=>({left:10,top:20}),
+  const canvas={clientWidth:597,clientLeft:0,clientTop:0,addEventListener:(event,cb)=>handlers[event]=cb,
+    getBoundingClientRect(){return {left:10,top:20,width:this.clientWidth+2*this.clientLeft};},
     setPointerCapture:id=>captures.add(id),hasPointerCapture:id=>captures.has(id),releasePointerCapture:id=>captures.delete(id)};
   const get=id=>id==="timeline"?canvas:(fields[id]??={focus:()=>calls.push("focus")});
   const context={state,$:get,clone:plain,projectId:()=>"p",revisionId:()=>"r",pending:()=>Boolean(state.tx?.changed),
@@ -30,7 +31,7 @@ function harness(channel=0){
   const start=source.indexOf('  $("timeline").addEventListener("pointerdown"');
   const end=source.indexOf('  $("audio").addEventListener("timeupdate"',start);
   assert.ok(start>=0&&end>start);
-  vm.runInContext(["run","editRecord","beginTransaction","cancelAdjustment"].map(fn).join("\n")+source.slice(start,end),context);
+  vm.runInContext(["run","editRecord","beginTransaction","cancelAdjustment","plotPoint","overviewTime"].map(fn).join("\n")+source.slice(start,end),context);
   function event(extra={}){return {button:0,pointerId:7,clientX:327,clientY:54,currentTarget:canvas,
     preventDefault(){calls.push("prevent");},...extra};}
   return {state,edit,handlers,captures,calls,fields,notices,context,freshGeometry,event,get,
@@ -38,6 +39,24 @@ function harness(channel=0){
 }
 async function test(name,body){try{await body();results.push({name,passed:true});}catch(e){results.push({name,passed:false,error:e.message});}}
 (async()=>{
+  await test("narrow and bordered plots invert the logical canvas transform",()=>{
+    const h=harness(),canvas=h.get("timeline");canvas.clientWidth=256;canvas.clientLeft=1;canvas.clientTop=1;
+    for(const fraction of [0,.07,.33,.95,1]){
+      const x=10+fraction*260,e=h.event({clientX:11+x*256/280});
+      assert.ok(Math.abs(h.context.plotPoint(e).x-x)<1e-9);
+      assert.ok(Math.abs(h.context.overviewTime(e)-fraction*30)<1e-9);
+      assert.equal(h.context.plotPoint(e).y,33);
+    }
+  });
+  await test("a compressed keyframe stays selectable and dragging keeps the captured geometry",()=>{
+    const h=harness(),canvas=h.get("timeline");canvas.clientWidth=240;
+    h.state.handles[0].x=260; h.freshGeometry.right=265;
+    h.fire("pointerdown",{clientX:10+260*240/280});
+    assert.equal(h.state.drag.editId,"point");
+    canvas.clientWidth=360;
+    h.fire("pointermove",{clientX:10+158.5*360/280,clientY:94.5});
+    assert.equal(h.get("edit-start").value,"5.000");assert.equal(h.get("edit-value").value,"0.1500");
+  });
   for(const channel of [0,1])await test(`dimension ${channel}: one start paint, refreshed geometry and pointer capture`,()=>{
     const h=harness(channel);h.fire("pointerdown");
     assert.equal(h.calls.filter(x=>x==="paint").length,1);
@@ -90,6 +109,16 @@ async function test(name,body){try{await body();results.push({name,passed:true})
     h.context.finishPending=async()=>{throw Error("rejected");};await h.fire("pointerup");
     assert.equal(h.state.drag,null);assert.equal(h.state.tx,null);assert.equal(h.get("edit-value").value,.4);
     assert.equal(h.captures.size,0);assert.match(h.notices.at(-1),/未生效.*rejected/);
+  });
+  for(const name of ["AbortError","InvalidStateError"])await test("late "+name+" leaves the new edit alone",async()=>{
+    const h=harness();h.fire("pointerdown");
+    const next={changed:true,editId:"new"};
+    h.context.finishPending=async()=>{
+      h.state.tx=next;h.get("edit-value").value=".63";throw new DOMException("superseded",name);
+    };
+    await h.fire("pointerup");
+    assert.equal(h.state.tx,next);assert.equal(h.get("edit-value").value,".63");
+    assert.equal(h.captures.size,0);
   });
   console.log(JSON.stringify({checks:results,passed:results.filter(r=>r.passed).length,total:results.length},null,2));
   if(results.some(r=>!r.passed))process.exitCode=1;

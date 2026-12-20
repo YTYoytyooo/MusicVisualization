@@ -17,6 +17,10 @@ from .paths import ROOT, DEFAULT_PROJECTS
 SAFE_ID = re.compile(r'^[a-zA-Z0-9_-]{1,100}$')
 
 
+class RevisionConflict(ValueError):
+    """Another save changed the head while this editor held its snapshot."""
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -35,8 +39,17 @@ def object_digest(value):
 
 
 def read_json(path):
-    with open(path, encoding='utf-8-sig') as stream:
-        return json.load(stream)
+    # Windows can deny opening the destination while another process is
+    # publishing an atomic update. Never interpret that as a missing record.
+    # Do not retry parse errors, missing files, or a permanent denial forever.
+    for attempt in range(5):
+        try:
+            with open(path, encoding='utf-8-sig') as stream:
+                return json.load(stream)
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(.005 * (2 ** attempt))
 
 
 def atomic_json(path, data):
@@ -240,7 +253,7 @@ def save_revision(path, base_revision, edits, smoothing=None, motion=None, sourc
         meta = _metadata(path)
         p = load_project(path, source_system)
         if base_revision != p['current_revision']:
-            raise ValueError('项目版本已变化，请重新加载后再保存；不会覆盖新修改')
+            raise RevisionConflict('项目版本已变化，请先保留草稿并查看最新修订。已保存的内容不会被覆盖。')
         base = load_revision(path, base_revision) if base_revision is not None else None
         if motion is None and base:
             motion = base.get('motion')

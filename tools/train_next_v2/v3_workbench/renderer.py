@@ -157,10 +157,10 @@ class ParticleSystem:
         hue_offsets = self._hue_offsets * \
             hue_range  # [-hue_range/2, +hue_range/2]
         hues = (hue_base + hue_offsets) % 360.0
+        sat = float(np.clip(saturation, 0.3, 1.0))
+        value = float(np.clip(brightness * 1.5, 0.3, 1.0))
         for i in range(self.max_p):
-            r, g, b = colorsys.hsv_to_rgb(hues[i] / 360.0,
-                                          float(np.clip(saturation, 0.3, 1.0)),
-                                          float(np.clip(brightness * 1.5, 0.3, 1.0)))
+            r, g, b = colorsys.hsv_to_rgb(hues[i] / 360.0, sat, value)
             self.color[i] = (int(b * 255), int(g * 255), int(r * 255))
 
     def build_vector_field(
@@ -298,11 +298,7 @@ class ParticleSystem:
           2. 在 overlay（帧的副本）上绘制每帧的粒子点（半径 1px）
           3. 用 addWeighted(overlay×0.4 + frame×0.6) 混合，使轨迹半透明
 
-        alpha 渐变：从旧→新，alpha 从 0.05 线性增长到 0.4，
-        视觉效果：近期位置较亮，远期位置渐隐（fade-out 效果）。
-
-        注意：每帧都完整重绘整个轨迹历史，计算量随 trail_length 线性增加。
-        trail_length 越长，渲染越慢，但视觉上流畅感越强。
+        传统引擎按历史顺序画点，所有点最后一次性混合，保留原先的遮挡顺序。
         """
         history = list(
             self.trail_history)[-trail_length:]  # 只取最近 trail_length 帧
@@ -311,18 +307,12 @@ class ParticleSystem:
             return  # 历史不足 2 帧时无需绘制
 
         overlay = frame.copy()  # 在副本上绘制，最后与原帧 alpha 混合
-        idx = np.where(self.active)[0]
-        n_active = len(idx)
-
-        for hi, positions in enumerate(history):
-            # alpha 从 0.05（最老帧）线性增长到 0.4（最新帧）
-            alpha = 0.05 + 0.35 * (hi / max(1, n_hist - 1))
-            n_pts = min(len(positions), n_active)
-            for pi in range(n_pts):
-                x, y = int(positions[pi, 0]), int(positions[pi, 1])
+        colors = self.color[self.active].tolist()
+        for positions in history:
+            # Legacy trails truncate toward zero; flow-v1 rounds instead.
+            points = positions[:len(colors)].astype(np.int32).tolist()
+            for (x, y), bgr in zip(points, colors):
                 if 0 <= x < self.W and 0 <= y < self.H:
-                    ci = idx[pi] if pi < len(idx) else pi % len(idx)
-                    bgr = tuple(int(c) for c in self.color[ci])
                     cv2.circle(overlay, (x, y), 1, bgr, -1)  # 1px 实心圆（轨迹点）
 
         # 将轨迹层以 40% 权重叠加到帧上（40% overlay + 60% 原帧）
@@ -333,11 +323,9 @@ class ParticleSystem:
         在帧上绘制所有活跃粒子（2px 实心圆点）。
         在轨迹之后绘制，确保粒子本体始终位于轨迹上方，视觉层次清晰。
         """
-        idx = np.where(self.active)[0]
-        for i in idx:
-            x, y = int(self.pos[i, 0]), int(self.pos[i, 1])
+        points = self.pos[self.active].astype(np.int32).tolist()
+        for (x, y), bgr in zip(points, self.color[self.active].tolist()):
             if 0 <= x < self.W and 0 <= y < self.H:
-                bgr = tuple(int(c) for c in self.color[i])
                 cv2.circle(frame, (x, y), 2, bgr, -1)  # 2px 实心圆（粒子本体）
 
 
@@ -361,6 +349,11 @@ class VideoRenderer:
         self.fps = fps
         self.frame_idx = 0
         self.prediction_overlay = prediction_overlay
+        # Per-writer geometry and one clean background, never a composed frame.
+        # Both can be reconstructed after restoring a simulation checkpoint.
+        self._radial_weights = None
+        self._background_colors = None
+        self._background = None
 
         # mp4v 编码器：生成 .avi 临时文件，后续由 ffmpeg 合并音频并转为 .mp4
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
@@ -512,13 +505,6 @@ class VideoRenderer:
         dist 归一化到 [0, 1]（0=中心，1=角落），每个通道独立线性插值。
         背景刻意偏暗，为粒子和轨迹提供高对比度的展示空间。
         """
-        frame = np.zeros((self.H, self.W, 3), dtype=np.uint8)
-
-        cx, cy = self.W / 2.0, self.H / 2.0
-        Y_grid, X_grid = np.mgrid[0:self.H, 0:self.W]
-        dist = np.sqrt((X_grid - cx) ** 2 + (Y_grid - cy) ** 2)
-        dist /= (dist.max() + 1e-8)  # 归一化，防止除零
-
         h = visual_state.hue_base
         s = visual_state.saturation
         b = visual_state.brightness
@@ -526,13 +512,28 @@ class VideoRenderer:
         center_bgr = _hsv_to_bgr(h, s * 0.6, b * 0.4)          # 中心：低饱和/低亮
         edge_bgr = _hsv_to_bgr((h + 30) % 360.0, s * 0.4, b * 0.15)  # 边缘：更暗更淡
 
-        # 每通道独立插值（numpy 广播，一次操作完成全帧）
-        for c in range(3):
-            frame[:, :, c] = (
-                center_bgr[c] * (1.0 - dist) + edge_bgr[c] * dist
-            ).astype(np.uint8)
+        colors = (center_bgr, edge_bgr)
+        if colors == self._background_colors:
+            return self._background.copy()
 
-        return frame
+        # The original centre is (W/2, H/2). Pixel x is paired with W-x,
+        # so column zero and row zero are NOT repeated on the other side.
+        rows, cols = self.H // 2 + 1, self.W // 2 + 1
+        if self._radial_weights is None:
+            y, x = np.ogrid[:rows, :cols]
+            dist = np.sqrt((x - self.W / 2.) ** 2 + (y - self.H / 2.) ** 2)
+            dist /= dist[0, 0] + 1e-8
+            self._radial_weights = (1.0 - dist, dist)
+        inner, outer = self._radial_weights
+        frame = np.empty((self.H, self.W, 3), dtype=np.uint8)
+        for c in range(3):
+            # Preserve the order and float64 arithmetic before uint8 truncation.
+            frame[:rows, :cols, c] = center_bgr[c] * inner + edge_bgr[c] * outer
+        if cols < self.W:
+            cv2.flip(frame[:rows, 1:self.W - cols + 1], 1, dst=frame[:rows, cols:])
+        frame[rows:] = frame[self.H - rows:0:-1]
+        self._background_colors, self._background = colors, frame
+        return frame.copy()
 
     def _render_waveform(self, frame: np.ndarray, audio_chunk: np.ndarray,
                          hue_base: float) -> None:
@@ -661,6 +662,27 @@ class VideoRenderer:
                 tipLength=0.3,  # test
             )  # test
 
+    def _advance_particles(self, visual_state, beat_impulse, phase, beat_phase, motion):
+        if motion is None:
+            self.particles.set_count(visual_state.particle_count)
+            self.particles.set_colors(
+                visual_state.hue_base, visual_state.hue_range,
+                visual_state.saturation, visual_state.brightness,
+            )
+            self.particles.update(visual_state, phase, beat_phase, beat_impulse)
+        else:
+            if self.flow_particles is None:
+                from tools.train_next_v2.v3_workbench.motion_renderer import FlowParticleSystem
+                self.flow_particles = FlowParticleSystem(self.W, self.H, rng_seed=self._flow_seed, fps=self.fps)
+            self.flow_particles.update(visual_state, motion, 1. / self.fps, beat_impulse)
+
+    def advance_frame(self, visual_state, beat_impulse, phase, beat_phase, motion=None):
+        """Replay an unwritten frame. Its particles, trails, RNG and HUD still advance."""
+        self._advance_particles(visual_state, beat_impulse, phase, beat_phase, motion)
+        if self.prediction_overlay is not None:
+            self.prediction_overlay.advance_to(self.frame_idx / self.fps)
+        self.frame_idx += 1
+
     def render_frame(
         self,
         visual_state: VisualState,
@@ -681,21 +703,11 @@ class VideoRenderer:
         # 1. 生成背景帧（全黑 canvas 上绘制径向渐变）
         frame = self._render_background(visual_state, phase)
 
+        self._advance_particles(visual_state, beat_impulse, phase, beat_phase, motion)
         if motion is None:
-            # Keep legacy behavior and RNG consumption exactly unchanged.
-            self.particles.set_count(visual_state.particle_count)
-            self.particles.set_colors(
-                visual_state.hue_base, visual_state.hue_range,
-                visual_state.saturation, visual_state.brightness,
-            )
-            self.particles.update(visual_state, phase, beat_phase, beat_impulse)
             self.particles.render_trails(frame, visual_state.trail_length)
             self.particles.render_particles(frame)
         else:
-            from tools.train_next_v2.v3_workbench.motion_renderer import FlowParticleSystem
-            if self.flow_particles is None:
-                self.flow_particles = FlowParticleSystem(self.W, self.H, rng_seed=self._flow_seed, fps=self.fps)
-            self.flow_particles.update(visual_state, motion, 1. / self.fps, beat_impulse)
             self.flow_particles.render(frame)
 
         # 5. 绘制底部波形（最顶层，始终可见）

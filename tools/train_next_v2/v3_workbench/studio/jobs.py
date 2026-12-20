@@ -17,6 +17,10 @@ TERMINAL = {'succeeded', 'failed', 'cancelled', 'interrupted'}
 CONSUMER_ID = re.compile(r'^[a-zA-Z0-9_.:-]{1,200}$')
 
 
+class JobRecordsUnavailable(RuntimeError):
+    """An incomplete scan cannot establish that the single worker is idle."""
+
+
 def launch_record(projects, job):
     """Freeze command, code and immutable inputs before publishing a queue item."""
     from tools.train_next_v2.v3_studio.jobs import environment
@@ -163,6 +167,20 @@ def recover_interrupted(job, path):
     return latest
 
 
+def job_summary(job):
+    """Only the fields used by the workbench's polling view."""
+    row = {key: job[key] for key in ('id', 'kind', 'status', 'stage', 'progress', 'created_at',
+                                     'updated_at', 'completed_at', 'name') if key in job}
+    row['project_id'] = (job.get('project_id') or (job.get('payload') or {}).get('project_id')
+                         or (job.get('result') or {}).get('project_id'))
+    for key in ('error', 'message'):
+        if job.get(key):
+            row[key] = sanitize_log(str(job[key]))[:1024]
+    if job.get('details'):
+        row['details'] = {k: job['details'][k] for k in ('done', 'total', 'unit') if k in job['details']}
+    return row
+
+
 class JobManager:
     def __init__(self, projects):
         self.projects = Path(projects).resolve()
@@ -171,6 +189,8 @@ class JobManager:
         self.lock = threading.Lock()
         self.stopping = threading.Event()
         self.processes = {}
+        self._history_lock = threading.Lock()
+        self._finished = {}
         self.refs_path = self.folder / 'plan_references.json'
         self.plan_refs = (read_json(self.refs_path) if self.refs_path.is_file()
                           else {'consumers': {}, 'pinned': []})
@@ -189,16 +209,58 @@ class JobManager:
             raise ValueError('非法任务 ID')
         return self.folder / f'{job_id}.json'
 
-    def list(self):
+    def list(self, view='full'):
+        if view == 'full':
+            return self._scan(view)
+        if view not in ('summary', 'active'):
+            raise ValueError('未知任务列表类型')
+        with self._history_lock:
+            return self._scan(view)
+
+    def _scan(self, view):
+        # Retain only compact terminal summaries. A launch, cancellation,
+        # recovery or retry always reads the full current record from disk.
+        finished = {}
         result = []
-        for p in self.folder.glob('j-*.json'):
+        # Path.glob can silently suppress errors opening the directory. A
+        # permission failure is not evidence of an idle queue.
+        try:
+            records = [p for p in self.folder.iterdir() if p.match('j-*.json')]
+        except OSError as exc:
+            raise JobRecordsUnavailable('任务目录暂不可读，请检查 .jobs 目录的访问权限。') from exc
+        for p in records:
             try:
+                if view != 'full':
+                    stat = p.stat()
+                    signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
+                    prior = self._finished.get(p.name)
+                    if prior and prior[0] == signature:
+                        finished[p.name] = prior
+                        if view == 'summary':
+                            result.append(deepcopy(prior[1]))
+                        continue
                 job = read_json(p)
+                if (not isinstance(job, dict) or job.get('id') != p.stem
+                        or job.get('status') not in ACTIVE | TERMINAL
+                        or not isinstance(job.get('created_at'), str)):
+                    raise ValueError('任务记录不完整')
                 if job['status'] in ('running', 'cancelling') and self.cancel_path(job['id']).is_file():
                     job['status'] = 'cancelling'
-                result.append(job)
-            except (ValueError, OSError):
-                pass
+                if view != 'full' and job['status'] in TERMINAL:
+                    summary = job_summary(job)
+                    finished[p.name] = (signature, summary)
+                    if view == 'summary':
+                        result.append(deepcopy(summary))
+                elif view != 'active' or job['status'] in ACTIVE:
+                    result.append(job_summary(job) if view == 'summary' else job)
+            except OSError as exc:
+                raise JobRecordsUnavailable(
+                    f'暂时无法读取任务 {p.stem}，队列将在下次轮询时重试。请检查文件占用和访问权限。') from exc
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise JobRecordsUnavailable(
+                    f'任务 {p.stem} 记录异常。请保留原文件并检查 .jobs 目录，队列已暂停启动新任务。') from exc
+        if view != 'full':
+            self._finished = finished
         return sorted(result, key=lambda j: j['created_at'], reverse=True)
 
     def cancel_path(self, job_id):
@@ -212,7 +274,7 @@ class JobManager:
         if kind not in ('analyze', 'render', 'plan', 'preview', 'import_analysis', 'import_v2'):
             raise ValueError('未知任务类型')
         if dedupe_key is not None and not force_new:
-            for existing in self.list():
+            for existing in self.list(view='active'):
                 if (existing['kind'] == kind and existing.get('dedupe_key') == dedupe_key
                         and existing['status'] in ACTIVE
                         and not self.cancel_path(existing['id']).exists()):
@@ -323,7 +385,7 @@ class JobManager:
             if self._stale_request(consumer_id, consumer_seq, dedupe_key):
                 return self._superseded(consumer_id, consumer_seq)
             if purpose == 'confirmed':
-                for job in self.list():
+                for job in self.list(view='active'):
                     if (job['kind'] == 'plan' and job.get('dedupe_key') == dedupe_key
                             and job['status'] in ACTIVE
                             and not self.cancel_path(job['id']).exists()
@@ -388,11 +450,17 @@ class JobManager:
         return {'job_id': job_id, 'text': clean[-limit:].decode('utf-8', errors='ignore'),
                 'truncated': truncated}
 
+    def _reap(self):
+        # Poll the launchers we own. The actual worker can be a venv child
+        # and its durable identity is still checked by recover_interrupted.
+        self.processes = {key: proc for key, proc in self.processes.items() if proc.poll() is None}
+
     def _loop(self):
         while not self.stopping.wait(.5):
             try:
                 with self.lock:
-                    jobs = self.list()
+                    self._reap()
+                    jobs = self.list(view='active')
                     running = False
                     for job in jobs:
                         if job['status'] not in ('running', 'cancelling'):
@@ -400,7 +468,7 @@ class JobManager:
                         latest = recover_interrupted(job, self.path(job['id']))
                         if latest['status'] in ('running', 'cancelling'):
                             running = True
-                    if running:
+                    if running or self.processes:
                         continue
                     queued = sorted((j for j in jobs if j['status'] == 'queued'), key=lambda j: j['created_at'])
                     if not queued:
@@ -429,12 +497,19 @@ class JobManager:
                     atomic_json(self.path(job['id']), job)
                     (self.folder / f"{job['id']}.started").touch()
                     self.processes[job['id']] = proc
+                    del proc  # Do not retain the last exited Windows process handle in this loop.
+            except JobRecordsUnavailable:
+                # No partial scheduling or repeated tracebacks. Polling clients
+                # get a diagnostic and retain the last complete list.
+                continue
             except Exception:
                 traceback.print_exc()
 
     def close(self):
         self.stopping.set()
         self.thread.join(timeout=2)
+        if not self.thread.is_alive():
+            self._reap()
 
 
 def run_worker(projects, job_id):
@@ -516,9 +591,13 @@ def _run_worker(projects, job_id):
         else:
             project = resolve_project(projects, payload['project_id'])
             result = render(project, payload['revision'], payload.get('options'), progress, cancel)
-        if cancel():
+        # Once the checked MP4 is published a late cancellation cannot
+        # retroactively turn that output into a failed or retryable job.
+        published = job['kind'] in ('render', 'preview') and result.get('status') == 'succeeded'
+        if cancel() and not published:
             raise Cancelled('用户取消；已完成的文件保留')
-        job.update(status='succeeded', result=result, progress=1.)
+        job.update(status='succeeded', stage='succeeded', result=result, progress=1.)
+        job.pop('details', None)
     except BaseException as exc:
         traceback.print_exc()
         job.update(status='cancelled' if isinstance(exc, (Cancelled, InterruptedError)) else 'failed', error=str(exc))

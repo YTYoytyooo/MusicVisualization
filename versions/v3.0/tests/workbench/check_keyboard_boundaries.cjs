@@ -14,7 +14,9 @@ function harness(actualCancel=false){
   const controls={pending:false,dialog:false};
   const c={Element,state,document:{querySelector:()=>controls.dialog?{}:null,addEventListener:(event,handler)=>handlers.document=handler},
     $:id=>({addEventListener:(event,handler)=>handlers[id]=handler}),pending:()=>controls.pending,
-    seek:t=>calls.seek.push(t),cancelMotion:()=>{calls.cancelMotion++;},cancelAdjustment:()=>{calls.cancelEmotion++;},notice:text=>calls.notices.push(text),
+    seek:t=>calls.seek.push(t),stepSample:n=>{(calls.samples||=[]).push(n);},
+    togglePlayback:()=>{calls.toggles=(calls.toggles||0)+1;},
+    cancelMotion:()=>{calls.cancelMotion++;},cancelAdjustment:()=>{calls.cancelEmotion++;},notice:text=>calls.notices.push(text),
     finishMotion:()=>{calls.motion++;},finishPending:()=>{calls.emotion++;},stepHistory:direction=>calls.history.push(direction),
     clearTimeout:()=>{},cancelAnimationFrame:id=>calls.cancelledFrames.push(id),fillMotionForm:()=>{calls.restoredForm++;},scheduleMotionPlan:()=>{},updateDraft:()=>{},drawMotion:()=>{},
     run:action=>()=>{const task=Promise.resolve().then(action);tasks.push(task);return task;}};
@@ -46,6 +48,40 @@ async function test(name,action){try{await action();checks.push({name,passed:tru
   await test('Escape without pending work leaves native default intact',async()=>{const h=harness(),e=await h.key('document','Escape');assert.equal(e.defaultPrevented,false);assert.equal(h.calls.notices.length,0);});
   await test('open dialog, loading and busy state preserve pending work on Escape',async()=>{for(const flag of ['dialog','loading','busy']){const h=harness();h.controls.pending=true;if(flag==='dialog')h.controls.dialog=true;else h.state[flag]=true;await h.key('document','Escape');assert.equal(h.calls.cancelEmotion,0);}});
   await test('outside input ordinary arrows seek exactly one second',async()=>{const h=harness();await h.key('document','ArrowLeft');await h.key('document','ArrowRight');assert.deepEqual(h.calls.seek,[4,6]);});
+  await test('Shift and arrows inspect native samples only outside controls',async()=>{
+    const h=harness();
+    for(const key of ['ArrowRight','ArrowLeft']){
+      await h.key('document',key,{shiftKey:true});
+      for(const tag of ['input','button','textarea','summary','video','audio','a','select'])
+        await h.key('document',key,{shiftKey:true,tag});
+      for(const blocked of ['isComposing','ctrlKey','altKey','metaKey','defaultPrevented'])
+        await h.key('document',key,{shiftKey:true,[blocked]:true});
+    }
+    assert.deepEqual(h.calls.samples,[1,-1]);
+    assert.deepEqual(h.calls.seek,[]);
+  });
+  await test('Space toggles playback once per press without scrolling',async()=>{
+    const h=harness();
+    for(const repeat of [false,true,true])assert.equal((await h.key('document',' ',{repeat})).defaultPrevented,true);
+    assert.equal(h.calls.toggles,1);
+  });
+  await test('Space preserves native shortcuts, modal focus, IME and drags',async()=>{
+    for(const flag of ['ctrlKey','metaKey','altKey','shiftKey','defaultPrevented','isComposing','dialog','drag','loading']){
+      const h=harness();if(flag==='dialog')h.controls.dialog=true;
+      if(flag==='drag'||flag==='loading')h.state[flag]=true;
+      await h.key('document',' ',{[flag]:true});
+      assert(!h.calls.toggles,flag);
+    }
+  });
+  await test('native controls own Space and arrows',async()=>{
+    for(const tag of ['audio','video','button','a','summary','input','select','textarea','span']){
+      const h=harness();
+      for(const key of ['ArrowLeft','ArrowRight',' ']){
+        const e=await h.key('document',key,{tag,editable:tag==='span'});assert(!e.defaultPrevented,tag);
+      }
+      assert.deepEqual(h.calls.seek,[]);assert(!h.calls.toggles);
+    }
+  });
   await test('input and editable content retain their own arrows and undo',async()=>{for(const target of [{tag:'input'},{tag:'select'},{tag:'textarea'},{tag:'span',editable:true}]){const h=harness();await h.key('document','ArrowLeft',target);await h.key('document','z',{...target,ctrlKey:true});assert.deepEqual(h.calls.seek,[]);assert.deepEqual(h.calls.history,[]);}});
   await test('Ctrl/Cmd undo and redo mappings remain intact',async()=>{const h=harness();for(const opts of [{ctrlKey:true},{metaKey:true},{ctrlKey:true,shiftKey:true},{metaKey:true,shiftKey:true}])await h.key('document','z',opts);await h.key('document','y',{ctrlKey:true});assert.deepEqual(h.calls.history,['undo','undo','redo','redo','redo']);});
   await test('composition, consumed key, dialog, modifiers and busy states do not undo',async()=>{for(const flags of [{isComposing:true},{defaultPrevented:true},{altKey:true},{dialog:true},{busy:true},{loading:true}]){const h=harness();h.controls.dialog=!!flags.dialog;h.state.busy=!!flags.busy;h.state.loading=!!flags.loading;await h.key('document','z',{ctrlKey:true,...flags});assert.deepEqual(h.calls.history,[]);}});

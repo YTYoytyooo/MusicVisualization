@@ -238,6 +238,18 @@ class PredictionOverlay:
 
     @staticmethod
     def _composite_history(panel, mask, color):
+        # Most trajectory pixels have alpha zero, including the parts of the
+        # panel reserved for text. Preserve integer rounding on antialiased
+        # edges. For dense histories a full pass is cheaper than gathering.
+        count = cv2.countNonZero(mask)
+        if not count:
+            return
+        if count < mask.size // 4:
+            x, y = cv2.findNonZero(mask)[:, 0].T
+            alpha = mask[y, x].astype(np.uint16)[:, None]
+            panel[y, x] = ((panel[y, x].astype(np.uint16) * (255 - alpha)
+                            + np.asarray(color, dtype=np.uint16) * alpha + 127) // 255)
+            return
         alpha = mask.astype(np.uint16)[:, :, None]
         panel[:] = ((panel.astype(np.uint16) * (255 - alpha)
                      + np.asarray(color, dtype=np.uint16) * alpha + 127) // 255).astype(np.uint8)
@@ -279,6 +291,11 @@ class PredictionOverlay:
         width, height = round(block.shape[1] * sx), round(block.shape[0] * sy)
         if width > 0 and height > 0:
             frame[top:top + height, left:left + width] = cv2.resize(block, (width, height))
+
+    def advance_to(self, time_seconds):
+        """Accumulate trajectory state for a frame outside the output interval."""
+        index, _, _ = self.sample_at(time_seconds)
+        self._advance_history(index)
 
     def draw(self, frame, time_seconds, current_values=None):
         """Draw past samples plus optional exact (valence, arousal) at this frame."""

@@ -138,6 +138,10 @@ class RevisionParityTests(unittest.TestCase):
         payload = pipeline.validate_preview(self.work, edits, motion={'engine': 'flow-v1'})
         self.assertEqual(payload['motion']['status'], 'unavailable')
         self.assert_source_unchanged(payload)
+        motion = pipeline.validate_preview(self.work, edits, motion={'engine':'flow-v1'}, view='motion')
+        self.assertEqual(motion['motion'], payload['motion'])
+        self.assertEqual(motion['source_count'], len(payload['source_raw']))
+        self.assertEqual(motion['raw_sha256'], self.raw_hash)
         # Filling one axis does not authorize synthetic values in the other
         # missing axis or in a temporal gap. Reject before MCTS/audio features.
         with (patch('tools.train_next_v2.v3_workbench.mcts.MCTS.search',

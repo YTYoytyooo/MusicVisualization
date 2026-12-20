@@ -62,6 +62,28 @@ class RenderPipelineTests(unittest.TestCase):
         b = pipeline.planning_key(path, [], source_system='b00')
         self.assertNotEqual(a, b)
 
+    def test_frame_span_exact_boundaries_subframes_and_round_trip(self):
+        for fps, start, end, expected in [
+                (30, 8.2, 8.3, (246, 249)), (25, 1.16, 2.2, (29, 55)),
+                (60, 2.05, 4.15, (123, 249)), (30, 280.13, 286.74, (8403, 8603)),
+                (30, 8.199999, 8.300001, (245, 250)),
+                (24, 0., .000001, (0, 1)), (1, 1.2, 1.3, (1, 2))]:
+            settings = {"fps": fps, "start": start, "end": end}
+            self.assertEqual(pipeline.frame_span(settings, 318000000), expected)
+        # A reported actual range must be reusable verbatim, including 1/30.
+        for fps in (1, 7, 24, 25, 30, 50, 60):
+            for index in range(fps * 30):
+                actual = {"fps": fps, "start": index / fps, "end": (index + 1) / fps}
+                self.assertEqual(pipeline.frame_span(actual, 30000000), (index, index + 1))
+
+    def test_empty_tail_is_rejected_and_partial_last_frame_is_preserved(self):
+        with self.assertRaisesRegex(ValueError, "范围"):
+            pipeline.validate_render_options({"duration": 8.3}, {"start": 8.3, "end": 8.300001})
+        with self.assertRaisesRegex(ValueError, "没有可导出"):
+            pipeline.validate_render_options({"duration": 8.3000001, "duration_us": 8300000}, {"start": 8.3})
+        valid = pipeline.validate_render_options({"duration": 8.300001}, {"start": 8.3})
+        self.assertEqual(pipeline.frame_span(valid, 8300001), (249, 250))
+
     def test_visual_only_change_reuses_plan_without_search(self):
         path = self.project()
         revision = store.load_revision(path)
@@ -138,6 +160,9 @@ class RenderPipelineTests(unittest.TestCase):
         store.atomic_json(source, {'acoustic':{'times_seconds':[0.], 'rms_amplitude':[.8]}})
         with self.assertRaisesRegex(ValueError, '声学参考记录校验失败'):
             pipeline.timeline_payload(path)
+        for view in ('validate', 'motion'):
+            with self.assertRaisesRegex(ValueError, '声学参考记录校验失败'):
+                pipeline.validate_preview(path, [], view=view)
 
     def test_missing_dimension_rejected_before_visual_search(self):
         path = self.project(gap=True)
@@ -174,6 +199,26 @@ class RenderPipelineTests(unittest.TestCase):
         store.atomic_json(path/'project.json', p)
         with self.assertRaisesRegex(ValueError, '驱动模型身份'):
             pipeline.render_preview(path, saved['id'])
+
+    def test_preview_locks_http_settings_and_honors_older_overrides(self):
+        path = self.project()
+        base = store.load_revision(path)['id']
+        clip = {'start': .15, 'end': .35}
+        with patch.object(pipeline, 'render', return_value={'status':'captured'}) as render:
+            locked = pipeline.create_preview_snapshot(path, base, [], options=clip)
+            with self.assertRaisesRegex(ValueError, '冻结快照'):
+                pipeline.render_preview(path, locked['id'], {'start': 0.})
+            render.assert_not_called()
+            pipeline.render_preview(path, locked['id'], clip)
+            self.assertEqual(render.call_args.kwargs['options'],locked['options'])
+            default = pipeline.create_preview_snapshot(path, base, [], options={})
+            self.assertEqual(default['options']['end'], 1.1)
+            with self.assertRaisesRegex(ValueError, '冻结快照'):
+                pipeline.render_preview(path, default['id'], clip)
+            legacy = pipeline.create_preview_snapshot(path, base, [])
+            self.assertNotIn('options_locked', legacy)
+            pipeline.render_preview(path, legacy['id'], clip)
+            self.assertEqual(render.call_args.kwargs['options'],{**legacy['options'], **clip})
 
     def test_render_uses_saved_driver_and_submits_exact_frame_values(self):
         path = self.project()
@@ -221,6 +266,40 @@ class RenderPipelineTests(unittest.TestCase):
                 self.assertEqual(float(missing['arousal_raw']), .3)
                 self.assertEqual(float(missing['valence_effective']), .25)
         self.assertTrue(np.isnan(store.load_raw(path)[1, 0]))
+
+    @unittest.skipUnless(pipeline.ffmpeg_path(), "real local FFmpeg required")
+    def test_publish_only_after_verification_and_last_cancellation_check(self):
+        path = self.project()
+        base = store.load_revision(path)
+        options = {'width': 320, 'height': 180, 'fps': 25, 'start': .28, 'end': .56}
+        events = []
+        with patch('tools.train_next_v2.v3_workbench.feature_extraction.load_audio',
+                   return_value=(self.samples.astype(float)/32768, 8000)):
+            with self.assertRaises(pipeline.Cancelled):
+                pipeline.render(path, base['id'], options, iterations=4,
+                                progress=lambda stage, value: events.append(stage),
+                                cancel=lambda: 'verifying' in events)
+            with patch('tools.train_next_v2.v3_workbench.studio.media_check.verify_mp4',
+                       side_effect=ValueError('frame mismatch')):
+                with self.assertRaisesRegex(ValueError, 'frame mismatch'):
+                    pipeline.render(path, base['id'], options, iterations=4)
+            folders = list((path/'renders').glob('v-*'))
+            self.assertEqual({store.read_json(f/'render.json')['status'] for f in folders},
+                             {'failed', 'cancelled'})
+            for folder in folders:
+                self.assertFalse((folder/'output.mp4').exists())
+                self.assertNotIn('video_file', store.read_json(folder/'render.json'))
+            result = pipeline.render(path, base['id'], options, iterations=4)
+        self.assertEqual(result['status'], 'succeeded')
+        self.assertEqual(result['frames'], 7)
+        self.assertEqual(result['media_check']['frames'], 7)
+        self.assertEqual(result['media_check']['method'], 'ffmpeg-full-decode')
+        folder = path / 'renders' / result['id']
+        self.assertTrue((folder/'output.mp4').is_file())
+        self.assertFalse((folder/'output.pending.mp4').exists())
+        self.assertEqual(store.digest(folder/'output.mp4'), result['video_sha256'])
+        with (folder/'frame_values.csv').open(encoding='utf-8-sig') as stream:
+            self.assertEqual([int(r['frame_index']) for r in csv.DictReader(stream)], list(range(7, 14)))
 
     def test_analysis_overlay_marks_raw_gap_and_does_not_connect_it(self):
         from tools.train_next_v2.v3_workbench.prediction_overlay import PredictionOverlay

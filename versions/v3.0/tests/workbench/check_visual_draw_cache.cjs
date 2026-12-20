@@ -14,7 +14,8 @@ const ranges={hue_base:[0,360],hue_range:[20,120],saturation:[.3,1],brightness:[
 function harness(src,preview,edits=[],countReads=false){
   const operations=[],counters={rowReads:0};let record=true;
   const context2d=new Proxy({}, {get:(o,k)=>o[k]??((...args)=>{if(record)operations.push([k,...args.map(v=>Array.isArray(v)?Array.from(v):v)]);}),set:(o,k,v)=>{o[k]=v;if(record)operations.push(["set",k,v]);return true;}});
-  const canvas={clientWidth:640,dataset:{},getContext:()=>context2d};
+  const marker={style:{},hidden:true};
+  const canvas={id:"visual-timeline",clientWidth:640,dataset:{},getContext:()=>context2d,nextElementSibling:marker};
   const elements={"visual-timeline":canvas,"visual-field":{value:"brightness"}};
   const copyPreview=value=>{
     const p=plain(value);if(countReads)for(const key of ["raw","effective"])p[key]=p[key].map(row=>new Proxy(row,{get:(o,k)=>{if(/^\d+$/.test(String(k)))counters.rowReads++;return o[k];}}));
@@ -24,10 +25,32 @@ function harness(src,preview,edits=[],countReads=false){
     visualPreview:null,viewport:{start:0,end:preview.times.at(-1)},seriesCache:new WeakMap(),drawCache:new WeakMap(),extentFor:T.createExtentCache(),axisCache:{},axisLocked:false,time:0,tx:null,editingId:null};
   const c={state,$:id=>elements[id],window:{devicePixelRatio:1},StudioTimeline:T,fieldRanges:ranges,
     visibleEdits:()=>state.edits,emotionSignature:()=>"emotion",durationUs:()=>Math.round(state.data.project.duration*1e6),clock:time=>time.toFixed(3)};
-  vm.createContext(c);vm.runInContext(["sampleAt","channelValues","viewRange","shadeImpact","drawingIndices","drawVisual"].map(name=>fn(src,name)).join("\n"),c);
+  const overlay=src.includes("  function trackCursor(");
+  state.markers=new Map();
+  vm.createContext(c);vm.runInContext(["sampleAt","channelValues","viewRange","shadeImpact","drawingIndices","drawVisual",
+    ...(overlay?["moveMarker","trackCursor"]:[])].map(name=>fn(src,name)).join("\n"),c);
   const replace=p=>{state.visualPlan={key:state.visualPlan.key+"-new"};state.visualPreview=copyPreview(p);state.visualPreview.signature=JSON.stringify([state.visualPlan.key,state.sourceSystem,state.edits]);};
   replace(preview);
-  return {state,canvas,elements,counters,replace,setRecord:v=>record=v,draw:()=>{operations.length=0;c.drawVisual();return operations.slice();}};
+  return {state,canvas,elements,counters,replace,setRecord:v=>record=v,draw:()=>{
+    operations.length=0;c.drawVisual();
+    if(!record)return [];
+    // Compare every static drawing command and the same clipped cursor position.
+    // The historical cursor was a path immediately before the final restore.
+    if(canvas.dataset.ready==="true"){
+      let cursor=null;
+      if(overlay){
+        if(!marker.hidden)cursor=Number(marker.style.transform.slice("translateX(".length,-3));
+      }else{
+        const end=operations.findLastIndex(op=>op[0]==="restore");
+        const path=operations.splice(end-6,6),x=path[3][1];
+        assert.deepEqual(path,[["set","strokeStyle","#f6cf8d"],["set","lineWidth",1],
+          ["beginPath"],["moveTo",x,20],["lineTo",x,155],["stroke"]]);
+        if(x>=52&&x<=canvas.clientWidth-15)cursor=x;
+      }
+      operations.push(["cursor",cursor]);
+    }else if(overlay)assert.equal(marker.hidden,true);
+    return operations.slice();
+  }};
 }
 function test(name,run){try{run();checks.push({name,passed:true});}catch(error){checks.push({name,passed:false,error:error.message});}}
 const duration=fixture.plan.times_us.at(-1),preview=T.visualPreview(fixture.plan,duration,[]);

@@ -3,6 +3,7 @@
 // No audio, model predictions, rendering jobs or revisions are created.
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
+const {createMediaSeeks,watchAudioSeek} = require("../../workbench-web/workbench-state.js");
 const source = fs.readFileSync(process.argv[2] || path.resolve(__dirname, "../../workbench-web/app.js"), "utf8");
 const checks = [];
 function test(name, fn) {
@@ -16,11 +17,12 @@ function functionSource(name) {
 }
 function harness(edit) {
   const state = {data:{project:{duration:30}},time:1,viewport:{start:0,end:30},
-    editingId:"selected",drag:null,selectedRender:null,comparing:false};
-  const elements = {audio:{paused:true},video:{hidden:true,duration:NaN},
+    editingId:"selected",drag:null,selectedRender:null,comparing:false,mediaSeeks:createMediaSeeks()};
+  const elements = {audio:{paused:true,duration:30,currentTime:1,addEventListener(){}},video:{hidden:true,duration:NaN},
     playhead:{},clock:{},"view-start":{},"view-end":{},"viewport-state":{},timeline:{dataset:{}}};
   const draws = [];
   const context = {state, $:id=>elements[id], clock:v=>v.toFixed(3),
+    audioRecovery:watchAudioSeek(elements.audio,()=>1,assert.fail),
     visibleEdits:()=>edit ? [{id:"selected",...edit}] : [],
     drawTimeline:()=>draws.push({time:state.time,start:state.viewport.start,end:state.viewport.end,
       playhead:elements.playhead.value,viewStart:elements["view-start"].value,viewEnd:elements["view-end"].value})};
@@ -41,7 +43,16 @@ for (const [name, edit, expected] of [
   for(const [actual,want] of [[d.start,expected[0]],[d.end,expected[1]],[d.time,expected[2]]])
     assert.ok(Math.abs(actual-want)<1e-9,actual+" != "+want);
   assert.equal(d.playhead,expected[2].toFixed(3));
+  assert.equal(h.elements.audio.currentTime,expected[2]);
   assert.equal(d.viewStart,expected[0].toFixed(3));assert.equal(d.viewEnd,expected[1].toFixed(3));
+});
+test("locating before audio metadata paints the editor without seeking the unready player",()=>{
+  const h=harness({time_us:8e6});
+  h.elements.audio.duration=NaN;
+  h.locateEdit();
+  assert.equal(h.draws.length,1);
+  assert.equal(h.draws[0].time,8);
+  assert.equal(h.elements.audio.currentTime,1);
 });
 test("ordinary viewport and zoom remain synchronous and paint once each",()=>{
   const h=harness();h.setViewport(4,10);assert.equal(h.draws.length,1);
